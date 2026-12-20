@@ -1,0 +1,123 @@
+<div align="center">
+
+<img src="Icon/AppIcon.png" width="168" alt="FaceLock icon: a smiling face with a keyhole nose inside scan brackets" />
+
+# FaceLock
+
+**Face unlock for the MacBook lock screen, using the built-in camera.**<br>
+Wake your Mac, look at it, and it unlocks. Touch ID and your password keep working exactly as before.
+
+[![macOS](https://img.shields.io/badge/macOS-14%2B-161b22?style=for-the-badge&labelColor=0d1117&logo=apple&logoColor=e6edf3)](#requirements)
+[![Swift](https://img.shields.io/badge/Swift-6-161b22?style=for-the-badge&labelColor=0d1117&logo=swift&logoColor=F05138)](Package.swift)
+[![On-device](https://img.shields.io/badge/Face%20data-on%20device-161b22?style=for-the-badge&labelColor=0d1117&logo=icloud&logoColor=2FD996)](#security)
+[![License](https://img.shields.io/badge/License-MIT-161b22?style=for-the-badge&labelColor=0d1117)](LICENSE)
+
+</div>
+
+---
+
+## What it does
+
+- **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
+- **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
+- **Shows a Dynamic Island-style indicator under the notch.** A Face ID glyph pulses while scanning and turns into a green tick when it unlocks.
+- **Uses a soft glow in the dark.** In a dark room the screen lights your face briefly. It shows a random bright and dark pattern, and FaceLock checks that your face follows the pattern the way a real, curved face does. That check is what rejects a flat photo.
+- **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
+
+## How it works
+
+```
+key press / lid open ──► camera (built-in only) ──► Vision: face, pose, quality, feature print
+                                                          │
+                       room lit?  ── yes ──► match the registered face ──► unlock
+                                  └─ no ───► glow pattern + match + liveness check ──► unlock
+unlock = verify the saved password with OpenDirectory, then type it into Apple's own lock screen
+```
+
+| Piece | File |
+|---|---|
+| Scoring, registration and unlock decisions (pure, tested) | [`Logic.swift`](Sources/facelock/Logic.swift) |
+| Camera and Vision analysis | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
+| Lock-screen watcher, notch indicator, password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
+| Secure Enclave encryption for face data and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
+| Menu-bar app and registration panel (SwiftUI) | [`App.swift`](Sources/facelock/App.swift) |
+| Commands and self-test | [`main.swift`](Sources/facelock/main.swift) |
+
+macOS doesn't let apps add a new unlock method to the lock screen. FaceLock is a background app that does what you would do: it types your password, but only after your face matches. Why this route was chosen over authorization plugins, and how real Face ID works, is in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Requirements
+
+- A Mac with a built-in camera, running macOS 14 or later (built and tested on a MacBook Air).
+- The Swift toolchain. Command Line Tools are enough; Xcode isn't needed.
+
+## Install
+
+```bash
+git clone https://github.com/Alistair77/FaceID-for-MacBook-macOS.git
+cd FaceID-for-MacBook-macOS
+./make-app.sh            # builds, signs and installs /Applications/FaceLock.app
+/Applications/FaceLock.app/Contents/MacOS/facelock login-item on   # start at login
+```
+
+Then, in the panel that drops from the notch:
+
+1. **Register your face.** Look straight ahead, then follow the ring as it asks you to turn your head.
+2. **Save your Mac password.** It's checked against your account, then encrypted with a Secure Enclave key.
+3. **Allow Accessibility** when macOS asks, so FaceLock can type into the lock screen. Then quit and reopen FaceLock, because macOS only applies the permission after a restart.
+
+**Signing:** `make-app.sh` signs with a certificate named `FaceLock Local Signing` if your keychain has one. That keeps the Camera and Accessibility permissions across rebuilds. Without it the app is signed ad hoc, and macOS asks for the permissions again after every build.
+
+Run the tests with:
+
+```bash
+swift build && .build/debug/facelock selftest
+```
+
+## Security
+
+Be honest with yourself about what this is. **It is not as secure as Face ID.** Face ID uses an infrared dot projector and a depth camera. A MacBook only has a colour camera.
+
+| | FaceLock | Face ID |
+|---|---|---|
+| Sensors | Colour webcam | IR dot projector, IR camera, flood illuminator |
+| Photo in a lit room | **Can unlock** (liveness only runs in the dark) | Rejected |
+| Photo in the dark | Rejected by the glow check | Rejected |
+| Recognition model | Apple Vision's general image feature print, not a dedicated face model | Neural network in the Secure Enclave |
+| Where face data lives | On the Mac, encrypted with a Secure Enclave key | Secure Enclave |
+
+What protects you:
+
+- Face data and the saved password never leave the Mac. They're encrypted with AES-GCM under a key created in the Secure Enclave.
+- Only the built-in camera is used, so a virtual or USB camera can't feed it a video.
+- FaceLock stops after 5 failed face attempts, after 2 failed typing attempts, and if you haven't unlocked with Touch ID or your password in 48 hours. It starts again after the next normal unlock.
+- The password is checked with OpenDirectory before it's typed, and FaceLock re-checks that the screen is still locked before every key press.
+- After a restart, FileVault needs your password once, as it does for Touch ID.
+
+Known limits:
+
+- Any program running under your user account could ask the Secure Enclave key to decrypt the saved password, the same exposure as a login-keychain item.
+- Liveness only runs in the dark. In a lit room, a good photo of you can unlock the Mac.
+- The match score separates you from other people by a smaller margin than a real face-recognition model would.
+
+Use it where that trade-off is fine for you, not on a Mac that guards something critical.
+
+## Uninstall
+
+```bash
+/Applications/FaceLock.app/Contents/MacOS/facelock login-item off
+pkill -f FaceLock.app; rm -rf /Applications/FaceLock.app "$HOME/Library/Application Support/facelock"
+```
+
+Then remove FaceLock from **System Settings → Privacy & Security → Accessibility** and **Camera**.
+
+## Roadmap
+
+- A dedicated on-device face-recognition model, for a wider gap between you and other people.
+- Liveness in every lighting condition, not just the dark.
+- Face unlock for `sudo` (PAM).
+
+---
+
+<div align="center">
+<sub>Built by <a href="https://github.com/Alistair77">Alistair77</a>. Not affiliated with Apple. Face ID, MacBook and macOS are trademarks of Apple Inc.</sub>
+</div>
