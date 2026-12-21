@@ -21,7 +21,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 - **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
 - **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
 - **Shows a Dynamic Island-style indicator under the notch.** A Face ID glyph pulses while scanning and turns into a green tick when it unlocks.
-- **Uses a soft glow in the dark.** In a dark room the screen lights your face briefly. It shows a random bright and dark pattern, and FaceLock checks that your face follows the pattern the way a real, curved face does. That check is what rejects a flat photo.
+- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face: macOS only shows tiny windows above the lock screen.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
 ## Screenshots
@@ -47,8 +47,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 ```
 key press / lid open ──► camera (built-in only) ──► Vision: face, pose, landmarks ──► SFace identity
                                                           │
-                       room lit?  ── yes ──► match the registered face ──► unlock
-                                  └─ no ───► glow pattern + match + liveness check ──► unlock
+                                    median of 6 reads ≥ 0.60 ──► unlock (any light; dim light takes longer)
 unlock = verify the saved password with OpenDirectory, then type it into Apple's own lock screen
 ```
 
@@ -105,8 +104,7 @@ Be honest with yourself about what this is. **It is not as secure as Face ID.** 
 | | FaceLock | Face ID |
 |---|---|---|
 | Sensors | Colour webcam | IR dot projector, IR camera, flood illuminator |
-| Photo in a lit room | **Can unlock** (liveness only runs in the dark) | Rejected |
-| Photo in the dark | Rejected by the glow check | Rejected |
+| Photo or video of you | **Can unlock** (no liveness check) | Rejected |
 | Recognition model | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (MobileFaceNet, 99.4% on LFW), on the Neural Engine | Neural network in the Secure Enclave |
 | Where face data lives | On the Mac, encrypted with a Secure Enclave key | Secure Enclave |
 
@@ -121,7 +119,8 @@ What protects you:
 Known limits:
 
 - Any program running under your user account could ask the Secure Enclave key to decrypt the saved password, the same exposure as a login-keychain item.
-- Liveness only runs in the dark. In a lit room, a good photo of you can unlock the Mac.
+- There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped: it needs the screen to light your face, and macOS only shows tiny windows above the lock screen (a 60×60 dot shows, a 300×300 square doesn't).
+- In dim light FaceLock also reads lower-quality frames (Vision quality 0.1 and up instead of 0.2). The 0.60 cut-off still applies to the median of 6 reads.
 - The match cut-off (0.60) was set from the owner's own scores (0.94 at the lock screen) and hasn't yet been tested against other people's faces on this camera.
 
 Use it where that trade-off is fine for you, not on a Mac that guards something critical.
@@ -137,7 +136,7 @@ Then remove FaceLock from **System Settings → Privacy & Security → Accessibi
 
 ## Roadmap
 
-- Liveness in every lighting condition, not just the dark.
+- A liveness check that works within macOS's lock-screen limits.
 - Face unlock for `sudo` (PAM).
 
 ---

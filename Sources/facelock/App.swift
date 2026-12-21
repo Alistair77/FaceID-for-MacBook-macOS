@@ -25,7 +25,6 @@ final class FaceModel: ObservableObject {
     private var registration = EnrollmentProgress()
     private var decider: UnlockDecider?
     private var verifyAttempt = UUID()
-    private let glow = FlashOverlay(level: .screenSaver)
 
     var needsPassword: Bool { registered && !passwordSaved }
     var setupNeeded: Bool { !registered || !passwordSaved }
@@ -52,7 +51,7 @@ final class FaceModel: ObservableObject {
         refreshRing()
     }
 
-    /// Same decision as the lock screen: instant in light, soft glow only in the dark.
+    /// Same decision as the lock screen: unlocks on a face match, in any light.
     func startVerify() {
         guard let saved = try? loadEnrollment() else { instruction = "Register your face first."; return }
         decider = UnlockDecider(template: saved.template)
@@ -61,9 +60,9 @@ final class FaceModel: ObservableObject {
         mode = .verifying
         let attempt = UUID()
         verifyAttempt = attempt
-        DispatchQueue.main.asyncAfter(deadline: .now() + faceWaitSeconds) { [self] in
-            guard verifyAttempt == attempt, mode == .verifying, decider?.glowing != true else { return }
-            conclude(.fail("no match within \(Int(faceWaitSeconds))s"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + scanSeconds) { [self] in
+            guard verifyAttempt == attempt, mode == .verifying else { return }
+            conclude(.fail("no match within \(Int(scanSeconds))s"))
         }
     }
 
@@ -125,18 +124,7 @@ final class FaceModel: ObservableObject {
             guard var current = decider else { return }
             let action = current.feed(s)
             decider = current
-            switch action {
-            case .none: break
-            case .startGlow:
-                instruction = ""
-                glow.run(pattern: randomFlashPattern(), slot: flashSlotSeconds) { [self] schedule in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in   // frames still in the camera pipeline
-                        guard mode == .verifying, let finished = decider else { return }
-                        conclude(finished.glowFinished(schedule))
-                    }
-                }
-            default: conclude(action)
-            }
+            if action != .none { conclude(action) }
         }
     }
 
@@ -160,44 +148,6 @@ final class FaceModel: ObservableObject {
             }
         default: break
         }
-    }
-}
-
-/// Soft full-screen glow: lights your face in the dark, and a real 3D face reflects it differently from a photo or screen.
-final class FlashOverlay {
-    private let level: NSWindow.Level
-    private var window: NSWindow?
-
-    init(level: NSWindow.Level) { self.level = level }
-
-    /// Shows `pattern` (true = glow, false = nothing) over the whole screen, `slot` seconds per step,
-    /// then reports when each step was on screen.
-    func run(pattern: [Bool], slot: Double, completion: @escaping ([FlashSlot]) -> Void) {
-        guard let screen = NSScreen.screens.first else { completion([]); return }
-        let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.level = level
-        window.isOpaque = false
-        window.ignoresMouseEvents = true
-        window.backgroundColor = .clear
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        window.orderFrontRegardless()
-        self.window = window
-
-        var slots: [FlashSlot] = []
-        func step(_ i: Int) {
-            guard i < pattern.count else {
-                window.orderOut(nil)
-                self.window = nil
-                completion(slots)
-                return
-            }
-            window.backgroundColor = pattern[i] ? NSColor.white.withAlphaComponent(0.92) : .clear
-            window.display()
-            let now = hostTime()
-            slots.append(FlashSlot(start: now, end: now + slot, bright: pattern[i]))
-            DispatchQueue.main.asyncAfter(deadline: .now() + slot) { step(i + 1) }
-        }
-        step(0)
     }
 }
 

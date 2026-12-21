@@ -67,57 +67,23 @@ func selftest() -> Bool {
         Array(repeating: FrameSample(faceCount: faces, yaw: yaw, pitch: pitch, quality: 0.4, embedding: [1, 0]), count: n)
     }
 
-    // Flash liveness: simulate 30 fps over a schedule, 0.1 s camera delay, brightening like your measured runs.
-    let pattern = [false, true, false, true, true]
-    let schedule = pattern.enumerated().map { FlashSlot(start: Double($0) * 0.35, end: Double($0 + 1) * 0.35, bright: $1) }
-    func flashFrames(centre: Double, sides: Double, follows: [Bool] = pattern, faces: Int = 1) -> [FrameSample] {
-        (0..<66).map { i in
-            let t = Double(i) / 30, slot = min(Int((t - 0.1) / 0.35), follows.count - 1)
-            let lit = t >= 0.1 && follows[max(slot, 0)]
-            return FrameSample(faceCount: faces, embedding: [1, 0], time: t, faceCenter: 100 + (lit ? centre : 0) + Double.random(in: -0.5...0.5),
-                               faceSides: 100 + (lit ? sides : 0) + Double.random(in: -0.5...0.5), background: 40 + (lit ? 1 : 0))
-        }
-    }
-    let real = assessFlash(flashFrames(centre: 23, sides: 12), schedule: schedule)
-    check(real?.passed == true, "real 3D face: brightens with the pattern, sides less than centre → pass")
-    // Any delay from ~0.04 to 0.1 s fits equally (60 ms after each change is skipped), so noise picks within that range.
-    check(real.map { (0.03...0.12).contains($0.lag) } == true, "finds the camera delay")
-    check(assessFlash(flashFrames(centre: 0.3, sides: 0.3), schedule: schedule)?.passed == false,
-          "photo or video on a phone screen: barely reflects the flash → fail")
-    check(assessFlash(flashFrames(centre: 23, sides: 23), schedule: schedule)?.passed == false,
-          "flat printed photo: sides brighten as much as the centre → fail")
-    check(assessFlash(flashFrames(centre: 23, sides: 12, follows: pattern.map { !$0 }), schedule: schedule)?.passed == false,
-          "brightening that doesn't follow the random pattern → fail")
-    check(assessFlash(flashFrames(centre: 23, sides: 12, faces: 2), schedule: schedule) == nil, "two faces → no result")
-    let p = randomFlashPattern()
-    check(p.count == flashSlots && p.filter { $0 }.count >= 2 && p.filter { !$0 }.count >= 2, "random pattern has ≥2 bright and ≥2 dark steps")
-    check(flashSlotSeconds >= 1.0 / 3, "flash stays within 3 changes per second (photosensitivity limit)")
-
-    // Unlock decision: instant in light, glow only in the dark.
-    func lit(_ n: Int, embedding: [Float] = [1, 0], luma: Double = 120, start: Double = 0) -> [FrameSample] {
-        frames(n).enumerated().map { i, f in
-            var s = f; s.embedding = embedding; s.frameLuma = luma; s.time = start + Double(i) * 0.15; return s
-        }
+    // Unlock decision: a match unlocks in any light; nothing else does.
+    func seen(_ n: Int, embedding: [Float]? = [1, 0], luma: Double = 120) -> [FrameSample] {
+        frames(n).map { var s = $0; s.embedding = embedding; s.frameLuma = luma; return s }
     }
     func run(_ decider: inout UnlockDecider, _ samples: [FrameSample]) -> UnlockDecider.Action {
         for s in samples { let a = decider.feed(s); if a != .none { return a } }
         return .none
     }
     var me = UnlockDecider(template: [1, 0])
-    if case .unlock = run(&me, lit(12)) { check(!me.glowing, "in light: your face unlocks within a few frames, no glow") }
-    else { check(false, "in light: your face unlocks within a few frames, no glow") }
-    var stranger = UnlockDecider(template: [1, 0])
-    check(run(&stranger, lit(60, embedding: [0, 1])) == .none, "in light: someone else's face never unlocks")
+    check(run(&me, seen(12)) == .unlock(score: 1), "in light: your face unlocks within a few frames")
     var dark = UnlockDecider(template: [1, 0])
-    check(run(&dark, lit(8, luma: 20)) == .startGlow, "in the dark: asks for the glow")
-    for s in flashFrames(centre: 23, sides: 12) { _ = dark.feed(s) }
-    if case .unlock = dark.glowFinished(schedule) { check(true, "in the dark: real 3D face under the glow unlocks") }
-    else { check(false, "in the dark: real 3D face under the glow unlocks") }
-    var printed = UnlockDecider(template: [1, 0])
-    _ = run(&printed, lit(8, luma: 20))
-    for s in flashFrames(centre: 23, sides: 23) { _ = printed.feed(s) }
-    if case .fail(let reason) = printed.glowFinished(schedule) { check(reason.hasPrefix("didn't look like a real 3D face"), "in the dark: flat photo under the glow fails") }
-    else { check(false, "in the dark: flat photo under the glow fails") }
+    check(run(&dark, seen(12, luma: 20)) == .unlock(score: 1), "in the dark: your face unlocks the same way, no glow")
+    var stranger = UnlockDecider(template: [1, 0])
+    check(run(&stranger, seen(60, embedding: [0, 1])) == .none, "someone else's face never unlocks")
+    var unread = UnlockDecider(template: [1, 0])
+    check(run(&unread, seen(60, embedding: nil)) == .none && unread.summary.contains("face reads 0"),
+          "a face too dark to read never unlocks, and the log says so")
     let turn = CGAffineTransform(a: 0.8 * cos(0.3), b: 0.8 * sin(0.3), c: -0.8 * sin(0.3), d: 0.8 * cos(0.3), tx: 12, ty: -7)
     let seen = alignedFacePoints.map { $0.applying(turn.inverted()) }
     let align = similarityTransform(from: seen, to: alignedFacePoints)
@@ -126,10 +92,6 @@ func selftest() -> Bool {
     let blank = try! MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32)
     let out = FaceCapture.sface.flatMap { try? $0.prediction(from: MLDictionaryFeatureProvider(dictionary: ["face": blank])) }
     check(out?.featureValue(for: "embedding")?.multiArrayValue?.count == 128, "face model loads and gives 128 numbers")
-    var warming = UnlockDecider(template: [1, 0])
-    let warmup = run(&warming, lit(4, luma: 15) + lit(12, start: 0.6))
-    if case .unlock = warmup { check(!warming.glowing, "camera's dark first frames don't trigger the glow in a lit room") }
-    else { check(false, "camera's dark first frames don't trigger the glow in a lit room") }
 
     var pb: CVPixelBuffer?
     CVPixelBufferCreate(nil, 8, 8, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &pb)
@@ -145,10 +107,6 @@ func selftest() -> Bool {
     } else {
         check(false, "could not create test pixel buffer")
     }
-    check(backgroundRect(face: CGRect(x: 300, y: 100, width: 200, height: 250), width: 640, height: 480)?.minX == 0,
-          "background strip is taken beside the head")
-    check(backgroundRect(face: CGRect(x: 0, y: 0, width: 640, height: 480), width: 640, height: 480) == nil,
-          "no background strip when the face fills the frame")
 
     var reg = EnrollmentProgress()
     for s in frames(15) + frames(5, yaw: -0.4) + frames(5, yaw: 0.4) + frames(5, pitch: 0.3) + frames(5, pitch: -0.3) { reg.feed(s) }

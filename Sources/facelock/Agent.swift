@@ -166,7 +166,6 @@ final class LockWatcher {
 
     private let capture = FaceCapture()
     private let island = LockIsland()
-    private let glow = FlashOverlay(level: shieldLevel)
     private var locked = false
     private var running = false
     private var decider: UnlockDecider?
@@ -252,7 +251,7 @@ final class LockWatcher {
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)   // ~0 = any input
     }
 
-    private func begin(_ trigger: String, seconds: Double = 8) {
+    private func begin(_ trigger: String, seconds: Double = scanSeconds) {
         guard locked, !running else { return }
         if let reason = blocker() { logEvent("face unlock off: \(reason)"); return }
         guard let enrollment = try? loadEnrollment() else { return }
@@ -267,23 +266,11 @@ final class LockWatcher {
 
     private func handle(_ s: FrameSample) {
         guard running, var current = decider else { return }
-        if !current.glowing, Date() > deadline { finish("timed out", countsAsFailure: current.sawFace); return }
+        if Date() > deadline { finish("timed out", countsAsFailure: current.sawFace); return }
         if s.faceCount == 1, !island.isVisible { island.show(.scanning) }
         let action = current.feed(s)
         decider = current
-        switch action {
-        case .none: break
-        case .startGlow:
-            island.show(.scanning)
-            logEvent("dark room: soft glow")
-            glow.run(pattern: randomFlashPattern(), slot: flashSlotSeconds) { [self] schedule in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in   // frames still in the camera pipeline
-                    guard running, let finished = decider else { return }
-                    act(finished.glowFinished(schedule))
-                }
-            }
-        default: act(action)
-        }
+        act(action)
     }
 
     private func act(_ action: UnlockDecider.Action) {

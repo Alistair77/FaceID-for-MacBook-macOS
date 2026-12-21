@@ -21,7 +21,7 @@ final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         let input = try AVCaptureDeviceInput(device: device)
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
-        // Plane 0 of this format is luminance, read directly for the flash check.
+        // Plane 0 of this format is luminance, read directly for the room-brightness log.
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         output.setSampleBufferDelegate(self, queue: queue)
         if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
@@ -45,8 +45,7 @@ final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let handler = onSample, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         frameIndex += 1
-        var sample = Self.analyse(pixels, embed: frameIndex % embedEvery == 0)
-        sample.time = hostTime()
+        let sample = Self.analyse(pixels, embed: frameIndex % embedEvery == 0)
         handler(sample)
     }
 
@@ -68,16 +67,7 @@ final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         sample.pitch = face.pitch?.doubleValue
         sample.quality = quality.results?.first?.faceCaptureQuality.map(Double.init)
 
-        let f = VNImageRectForNormalizedRect(face.boundingBox, w, h)
-        sample.faceCenter = lumaStats(pixels, CGRect(x: f.midX - f.width * 0.15, y: f.midY - f.height * 0.15,
-                                                     width: f.width * 0.3, height: f.height * 0.3))?.mean
-        let sideY = f.minY + f.height * 0.25, sideH = f.height * 0.35
-        if let left = lumaStats(pixels, CGRect(x: f.minX + f.width * 0.04, y: sideY, width: f.width * 0.14, height: sideH))?.mean,
-           let right = lumaStats(pixels, CGRect(x: f.maxX - f.width * 0.18, y: sideY, width: f.width * 0.14, height: sideH))?.mean {
-            sample.faceSides = (left + right) / 2
-        }
-        sample.background = backgroundRect(face: f, width: w, height: h).flatMap { lumaStats(pixels, $0)?.mean }
-        if embed, (sample.quality ?? 0) >= minQuality, abs(sample.yaw ?? 0) < 0.35 {
+        if embed, (sample.quality ?? 0) >= minMatchQuality, abs(sample.yaw ?? 0) < 0.35 {
             sample.embedding = faceEmbedding(pixels, handler: handler, face: face)
         }
         return sample
@@ -146,18 +136,6 @@ final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     }
 }
 
-func hostTime() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
-
-/// A strip of room beside your head (upper part of the frame, away from your shoulders), or nil if your face fills the frame.
-func backgroundRect(face f: CGRect, width: Int, height: Int) -> CGRect? {
-    let W = CGFloat(width), H = CGFloat(height), strip = W * 0.12
-    let leftWidth = min(strip, f.minX - f.width * 0.15)
-    let rightStart = max(W - strip, f.maxX + f.width * 0.15)
-    let x: CGFloat, width: CGFloat
-    if leftWidth >= W - rightStart { (x, width) = (0, leftWidth) } else { (x, width) = (rightStart, W - rightStart) }
-    return width > 8 ? CGRect(x: x, y: H * 0.4, width: width, height: H * 0.6) : nil
-}
-
 /// Mean and standard deviation of luminance inside `rect`, given in Vision image coordinates (origin bottom-left).
 func lumaStats(_ pixels: CVPixelBuffer, _ rect: CGRect) -> (mean: Double, std: Double)? {
     guard !rect.isNull, CVPixelBufferGetPlaneCount(pixels) >= 1 else { return nil }
@@ -175,3 +153,4 @@ func lumaStats(_ pixels: CVPixelBuffer, _ rect: CGRect) -> (mean: Double, std: D
     let n = Double((x1 - x0) * (y1 - y0)), mean = sum / n
     return (mean, sqrt(max(0, sumSq / n - mean * mean)))
 }
+
