@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Pure scoring logic, kept free of camera/Vision so `facelock selftest` can check it.
@@ -20,9 +21,32 @@ let minFaceFrameRatio = 0.8   // exactly one face in at least 80% of frames
 let turnThreshold = 0.25      // radians from your straight-ahead pose (~14°)
 let tiltThreshold = 0.15      // up/down range is smaller than left/right
 let holdFrames = 4            // a pose must hold this many frames, so one noisy reading can't count
-// shortcut: generic Vision feature print, not a face-identity model, so this threshold is a guess.
-// Measured on you: 0.88–0.93. Calibrate against other people's scores, then upgrade to an ArcFace-class Core ML model.
-let matchThreshold: Float = 0.80
+// SFace cosine similarity. OpenCV's LFW cut-off is 0.363; stricter here because a false accept unlocks the Mac.
+// Measured on the owner: 0.94 at the lock screen, single frames 0.73–0.99.
+// shortcut: not yet measured against other people's faces on this camera; calibrate when spoof testing starts.
+let matchThreshold: Float = 0.60
+let embeddingModel = "sface-2021dec"   // stored with each registration, so one made by another model is rejected
+
+/// Where SFace expects the eyes, nose tip and mouth corners in its 112×112 input (ArcFace template, y measured up
+/// like Vision and Core Image). Order: image-left eye, image-right eye, nose, image-left and image-right mouth corner.
+let alignedFacePoints: [CGPoint] = [(38.2946, 51.6963), (73.5318, 51.5014), (56.0252, 71.7366),
+                                    (41.5493, 92.3655), (70.7299, 92.2041)].map { CGPoint(x: $0.0, y: 112 - $0.1) }
+
+/// Least-squares rotation + uniform scale + shift that takes `src` onto `dst`.
+func similarityTransform(from src: [CGPoint], to dst: [CGPoint]) -> CGAffineTransform {
+    let n = CGFloat(src.count)
+    let sm = CGPoint(x: src.map(\.x).reduce(0, +) / n, y: src.map(\.y).reduce(0, +) / n)
+    let dm = CGPoint(x: dst.map(\.x).reduce(0, +) / n, y: dst.map(\.y).reduce(0, +) / n)
+    var dotSum: CGFloat = 0, crossSum: CGFloat = 0, norm: CGFloat = 0
+    for (s, d) in zip(src, dst) {
+        let sx = s.x - sm.x, sy = s.y - sm.y, dx = d.x - dm.x, dy = d.y - dm.y
+        dotSum += sx * dx + sy * dy
+        crossSum += sx * dy - sy * dx
+        norm += sx * sx + sy * sy
+    }
+    let a = dotSum / norm, b = crossSum / norm
+    return CGAffineTransform(a: a, b: b, c: -b, d: a, tx: dm.x - (a * sm.x - b * sm.y), ty: dm.y - (b * sm.x + a * sm.y))
+}
 
 func normalized(_ v: [Float]) -> [Float] {
     let n = sqrt(v.reduce(0) { $0 + $1 * $1 })
@@ -81,6 +105,7 @@ func isTurned(_ direction: Direction, _ s: FrameSample, from base: Pose, _ c: Ca
 struct Enrollment: Codable {
     var template: [Float]
     var calibration: Calibration
+    var model: String? = embeddingModel   // nil in registrations made before SFace
 }
 
 /// Guided setup: look straight, then turn left, right, up, down.

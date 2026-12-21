@@ -1,3 +1,4 @@
+import CoreML
 import CoreVideo
 import Foundation
 import LocalAuthentication
@@ -34,7 +35,8 @@ func saveEnrollment(_ enrollment: Enrollment) throws {
 
 func loadEnrollment() throws -> Enrollment {
     guard let sealed = try? Data(contentsOf: storeURL) else { throw FaceLockError.notEnrolled }
-    guard let plain = try? Vault.open(sealed), let enrollment = try? JSONDecoder().decode(Enrollment.self, from: plain)
+    guard let plain = try? Vault.open(sealed), let enrollment = try? JSONDecoder().decode(Enrollment.self, from: plain),
+          enrollment.model == embeddingModel
     else { throw FaceLockError.corruptTemplate }
     return enrollment
 }
@@ -116,6 +118,14 @@ func selftest() -> Bool {
     for s in flashFrames(centre: 23, sides: 23) { _ = printed.feed(s) }
     if case .fail(let reason) = printed.glowFinished(schedule) { check(reason.hasPrefix("didn't look like a real 3D face"), "in the dark: flat photo under the glow fails") }
     else { check(false, "in the dark: flat photo under the glow fails") }
+    let turn = CGAffineTransform(a: 0.8 * cos(0.3), b: 0.8 * sin(0.3), c: -0.8 * sin(0.3), d: 0.8 * cos(0.3), tx: 12, ty: -7)
+    let seen = alignedFacePoints.map { $0.applying(turn.inverted()) }
+    let align = similarityTransform(from: seen, to: alignedFacePoints)
+    check(zip(seen, alignedFacePoints).allSatisfy { hypot($0.applying(align).x - $1.x, $0.applying(align).y - $1.y) < 1e-6 },
+          "face alignment undoes a tilted, scaled, shifted face")
+    let blank = try! MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32)
+    let out = FaceCapture.sface.flatMap { try? $0.prediction(from: MLDictionaryFeatureProvider(dictionary: ["face": blank])) }
+    check(out?.featureValue(for: "embedding")?.multiArrayValue?.count == 128, "face model loads and gives 128 numbers")
     var warming = UnlockDecider(template: [1, 0])
     let warmup = run(&warming, lit(4, luma: 15) + lit(12, start: 0.6))
     if case .unlock = warmup { check(!warming.glowing, "camera's dark first frames don't trigger the glow in a lit room") }

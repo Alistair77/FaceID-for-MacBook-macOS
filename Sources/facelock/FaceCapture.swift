@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreImage
+import CoreML
 import Vision
 
 final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -76,18 +78,58 @@ final class FaceCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         sample.background = backgroundRect(face: f, width: w, height: h).flatMap { lumaStats(pixels, $0)?.mean }
         if embed, (sample.quality ?? 0) >= minQuality, abs(sample.yaw ?? 0) < 0.35 {
-            sample.embedding = featurePrint(pixels, face: face.boundingBox)
+            sample.embedding = faceEmbedding(pixels, handler: handler, face: face)
         }
         return sample
     }
 
-    private static func featurePrint(_ pixels: CVPixelBuffer, face box: CGRect) -> [Float]? {
-        let request = VNGenerateImageFeaturePrintRequest()
-        request.regionOfInterest = box.insetBy(dx: -box.width * 0.1, dy: -box.height * 0.1)
-            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard (try? VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up).perform([request])) != nil,
-              let print = request.results?.first, print.elementType == .float else { return nil }
-        return print.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    /// SFace (OpenCV Zoo, Apache-2.0), converted by Model/convert-sface.py. Compiled at launch: there's no Xcode here.
+    static let sface: MLModel? = {
+        let url = Bundle.main.url(forResource: "SFace", withExtension: "mlpackage")
+            ?? URL(fileURLWithPath: "Model/SFace.mlpackage")   // running from the repo with `swift build`
+        guard let compiled = try? MLModel.compileModel(at: url), let model = try? MLModel(contentsOf: compiled) else {
+            logEvent("face model missing or unreadable: \(url.path)")
+            return nil
+        }
+        return model
+    }()
+    private static let imageContext = CIContext()
+
+    /// Lines the face up by its eyes, nose and mouth like SFace's training faces, then returns its 128-number identity.
+    private static func faceEmbedding(_ pixels: CVPixelBuffer, handler: VNImageRequestHandler, face: VNFaceObservation) -> [Float]? {
+        let request = VNDetectFaceLandmarksRequest()
+        request.inputFaceObservations = [face]
+        guard let model = sface, (try? handler.perform([request])) != nil, let marks = request.results?.first?.landmarks,
+              let eye1 = marks.leftEye, let eye2 = marks.rightEye, let crest = marks.noseCrest, let lips = marks.outerLips
+        else { return nil }
+        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+        func centre(_ region: VNFaceLandmarkRegion2D) -> CGPoint {
+            let p = region.pointsInImage(imageSize: size)
+            return CGPoint(x: p.map(\.x).reduce(0, +) / CGFloat(p.count), y: p.map(\.y).reduce(0, +) / CGFloat(p.count))
+        }
+        let mouth = lips.pointsInImage(imageSize: size)
+        guard let noseTip = crest.pointsInImage(imageSize: size).min(by: { $0.y < $1.y }),   // lowest point of the ridge
+              let mouthLeft = mouth.min(by: { $0.x < $1.x }), let mouthRight = mouth.max(by: { $0.x < $1.x })
+        else { return nil }
+        let eyes = [centre(eye1), centre(eye2)].sorted { $0.x < $1.x }
+        let align = similarityTransform(from: eyes + [noseTip, mouthLeft, mouthRight], to: alignedFacePoints)
+
+        var rgba = [UInt8](repeating: 0, count: 112 * 112 * 4)
+        imageContext.render(CIImage(cvPixelBuffer: pixels).transformed(by: align), toBitmap: &rgba, rowBytes: 112 * 4,
+                            bounds: CGRect(x: 0, y: 0, width: 112, height: 112), format: .RGBA8,
+                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        guard let input = try? MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32) else { return nil }
+        let plane = 112 * 112
+        input.withUnsafeMutableBufferPointer(ofType: Float.self) { buf, _ in
+            for i in 0..<plane {   // SFace takes OpenCV's BGR channel order, 0–255
+                buf[i] = Float(rgba[i * 4 + 2])
+                buf[plane + i] = Float(rgba[i * 4 + 1])
+                buf[2 * plane + i] = Float(rgba[i * 4])
+            }
+        }
+        guard let out = try? model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["face": input])),
+              let e = out.featureValue(for: "embedding")?.multiArrayValue else { return nil }
+        return (0..<e.count).map { e[$0].floatValue }
     }
 
     private static func requireCameraAccess() throws {

@@ -9,6 +9,7 @@ mkdir -p "$app/Contents/MacOS"
 cp .build/release/facelock "$app/Contents/MacOS/facelock"
 cp Info.plist "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources" && cp Icon/AppIcon.icns "$app/Contents/Resources/"
+cp -R Model/SFace.mlpackage "$app/Contents/Resources/"
 # A fixed local certificate keeps macOS permissions (Camera, Accessibility) across rebuilds; ad-hoc is the fallback.
 identity="FaceLock Local Signing"
 if security find-identity -p codesigning | grep -q "$identity"; then

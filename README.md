@@ -45,7 +45,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 ## How it works
 
 ```
-key press / lid open ──► camera (built-in only) ──► Vision: face, pose, quality, feature print
+key press / lid open ──► camera (built-in only) ──► Vision: face, pose, landmarks ──► SFace identity
                                                           │
                        room lit?  ── yes ──► match the registered face ──► unlock
                                   └─ no ───► glow pattern + match + liveness check ──► unlock
@@ -55,7 +55,8 @@ unlock = verify the saved password with OpenDirectory, then type it into Apple's
 | Piece | File |
 |---|---|
 | Scoring, registration and unlock decisions (pure, tested) | [`Logic.swift`](Sources/facelock/Logic.swift) |
-| Camera and Vision analysis | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
+| Camera, Vision landmarks, face alignment and SFace | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
+| Face-recognition model (Core ML) and its converter | [`Model/`](Model) |
 | Lock-screen watcher, notch indicator, password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
 | Secure Enclave encryption for face data and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
 | Menu-bar app and registration panel (SwiftUI) | [`App.swift`](Sources/facelock/App.swift) |
@@ -91,6 +92,12 @@ Run the tests with:
 swift build && .build/debug/facelock selftest
 ```
 
+## Face recognition
+
+Each frame, Vision finds the eyes, nose tip and mouth corners. FaceLock rotates and scales the face onto the same 112 × 112 template the model was trained on, and **SFace** turns it into 128 numbers that describe who you are. A match is the cosine similarity between those numbers and your registered face.
+
+The model is OpenCV Zoo's SFace, converted to Core ML by [`Model/convert-sface.py`](Model/convert-sface.py). The converted model gives the same output as the original ONNX network (cosine 0.99999). It's included in the repo, so no download or Python is needed to build. It's licensed Apache-2.0, see [`Model/LICENSE-SFace`](Model/LICENSE-SFace).
+
 ## Security
 
 Be honest with yourself about what this is. **It is not as secure as Face ID.** Face ID uses an infrared dot projector and a depth camera. A MacBook only has a colour camera.
@@ -100,7 +107,7 @@ Be honest with yourself about what this is. **It is not as secure as Face ID.** 
 | Sensors | Colour webcam | IR dot projector, IR camera, flood illuminator |
 | Photo in a lit room | **Can unlock** (liveness only runs in the dark) | Rejected |
 | Photo in the dark | Rejected by the glow check | Rejected |
-| Recognition model | Apple Vision's general image feature print, not a dedicated face model | Neural network in the Secure Enclave |
+| Recognition model | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (MobileFaceNet, 99.4% on LFW), on the Neural Engine | Neural network in the Secure Enclave |
 | Where face data lives | On the Mac, encrypted with a Secure Enclave key | Secure Enclave |
 
 What protects you:
@@ -115,7 +122,7 @@ Known limits:
 
 - Any program running under your user account could ask the Secure Enclave key to decrypt the saved password, the same exposure as a login-keychain item.
 - Liveness only runs in the dark. In a lit room, a good photo of you can unlock the Mac.
-- The match score separates you from other people by a smaller margin than a real face-recognition model would.
+- The match cut-off (0.60) was set from the owner's own scores (0.94 at the lock screen) and hasn't yet been tested against other people's faces on this camera.
 
 Use it where that trade-off is fine for you, not on a Mac that guards something critical.
 
@@ -130,7 +137,6 @@ Then remove FaceLock from **System Settings → Privacy & Security → Accessibi
 
 ## Roadmap
 
-- A dedicated on-device face-recognition model, for a wider gap between you and other people.
 - Liveness in every lighting condition, not just the dark.
 - Face unlock for `sudo` (PAM).
 
