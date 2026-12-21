@@ -167,6 +167,7 @@ func selftest() -> Bool {
 switch CommandLine.arguments.dropFirst().first {
 case "app": runApp()
 case "selftest": exit(selftest() ? 0 : 1)
+case "screenshots": renderScreenshots(to: CommandLine.arguments.dropFirst(2).first ?? "docs")
 case "login-item":   // run as FaceLock.app/Contents/MacOS/facelock login-item on|off
     let on = CommandLine.arguments.dropFirst(2).first != "off"
     do {

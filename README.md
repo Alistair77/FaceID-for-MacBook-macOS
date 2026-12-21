@@ -24,6 +24,24 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 - **Uses a soft glow in the dark.** In a dark room the screen lights your face briefly. It shows a random bright and dark pattern, and FaceLock checks that your face follows the pattern the way a real, curved face does. That check is what rejects a flat photo.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
+## Screenshots
+
+<div align="center">
+<table>
+<tr>
+<td align="center"><img src="docs/panel-register.png" width="250" alt="Registration: the ring fills green as you turn, with the next direction in yellow" /></td>
+<td align="center"><img src="docs/panel-password.png" width="250" alt="After registering: a field to save your Mac password once" /></td>
+<td align="center"><img src="docs/panel-ready.png" width="250" alt="Ready: test unlock succeeded and lock screen face unlock is on" /></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Register</b>: follow the ring as it fills</sub></td>
+<td align="center"><sub><b>Save password</b>: once, encrypted on the Mac</sub></td>
+<td align="center"><sub><b>Ready</b>: face unlock is on</sub></td>
+</tr>
+</table>
+<sub>The panel drops from the notch. In these images the live camera feed is replaced by a silhouette; they're rendered from the real view with <code>facelock screenshots docs</code>.</sub>
+</div>
+
 ## How it works
 
 ```

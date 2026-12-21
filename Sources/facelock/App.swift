@@ -19,6 +19,7 @@ final class FaceModel: ObservableObject {
     @Published var passwordSaved = loadPassword() != nil
     @Published var password = ""   // cleared as soon as it's checked
     @Published var lockStatus = ""
+    var staged = false   // README screenshots: a silhouette instead of the live camera, so no real face is published
 
     let capture = FaceCapture()
     private var registration = EnrollmentProgress()
@@ -234,8 +235,18 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 14) {
             ZStack {
-                CameraPreview(session: model.capture.session)
-                    .scaleEffect(x: -1, y: 1)   // mirror, like a selfie camera
+                Group {
+                    if model.staged {
+                        ZStack {
+                            Color(white: 0.12)
+                            Image(systemName: "person.fill").resizable().scaledToFit().padding(.top, 34)
+                                .foregroundStyle(.white.opacity(0.22))
+                        }
+                    } else {
+                        CameraPreview(session: model.capture.session)
+                            .scaleEffect(x: -1, y: 1)   // mirror, like a selfie camera
+                    }
+                }
                     .frame(width: 200, height: 200)
                     .clipShape(Circle())
                 Circle()
@@ -390,4 +401,41 @@ func runApp() -> Never {
     app.setActivationPolicy(.accessory)   // menu-bar only, no Dock icon
     withExtendedLifetime(delegate) { app.run() }
     exit(0)
+}
+
+/// Renders the real panel in staged states to PNGs for the README (`facelock screenshots <folder>`).
+func renderScreenshots(to folder: String) {
+    _ = NSApplication.shared
+    func shot(_ name: String, _ setup: (FaceModel) -> Void) {
+        let model = FaceModel()
+        model.staged = true
+        setup(model)
+        let view = NSHostingView(rootView: PanelView(model: model, close: {}))
+        view.frame.size = view.fittingSize
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
+        try! rep.representation(using: .png, properties: [:])!.write(to: url)
+        print("wrote \(url.path)")
+    }
+    shot("panel-register") { m in
+        m.mode = .registering; m.registered = false; m.passwordSaved = false; m.faceOK = true; m.faceStatus = "Face in frame"
+        m.centerDone = true; m.done = [.left, .up]; m.active = .right; m.instruction = "Now turn to your right"
+        m.lockStatus = "Register your face to use it on the lock screen."; m.detail = ""
+    }
+    shot("panel-password") { m in
+        m.registered = true; m.passwordSaved = false; m.faceOK = true; m.faceStatus = "Face in frame"
+        m.centerDone = true; m.done = Set(Direction.allCases); m.instruction = "Face registered ✅"
+        m.lockStatus = "Enter your Mac password once to unlock the lock screen with your face."; m.detail = ""
+    }
+    shot("panel-ready") { m in
+        m.registered = true; m.passwordSaved = true; m.faceOK = true; m.faceStatus = "Face in frame"
+        m.instruction = "Unlocked with your face ✅  (match 0.93)"
+        m.lockStatus = "Lock screen face unlock is on ✓"; m.detail = ""
+    }
 }
