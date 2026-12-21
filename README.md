@@ -20,8 +20,8 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 
 - **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
 - **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
-- **Shows a Dynamic Island-style indicator under the notch.** A Face ID glyph pulses while scanning and turns into a green tick when it unlocks.
-- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face: macOS only shows tiny windows above the lock screen.
+- **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. Nothing is drawn on the lock screen (macOS 27 draws it above every app window), so the feedback is the camera light, a soft trackpad tap and the unlock itself.
+- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face, because no app window shows above the lock screen.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
 ## Screenshots
@@ -119,7 +119,7 @@ What protects you:
 Known limits:
 
 - Any program running under your user account could ask the Secure Enclave key to decrypt the saved password, the same exposure as a login-keychain item.
-- There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped: it needs the screen to light your face, and macOS only shows tiny windows above the lock screen (a 60×60 dot shows, a 300×300 square doesn't).
+- There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped: it needs the screen to light your face, and macOS 27 draws the lock screen above every app window, even at the highest window level.
 - In dim light FaceLock also reads lower-quality frames (Vision quality 0.1 and up instead of 0.2). The 0.60 cut-off still applies to the median of 6 reads.
 - The match cut-off (0.60) was set from the owner's own scores (0.94 at the lock screen) and hasn't yet been tested against other people's faces on this camera.
 

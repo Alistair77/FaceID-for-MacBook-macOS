@@ -77,6 +77,12 @@ func selftest() -> Bool {
     }
     var me = UnlockDecider(template: [1, 0])
     check(run(&me, seen(12)) == .unlock(score: 1), "in light: your face unlocks within a few frames")
+    var quick = UnlockDecider(template: [1, 0])
+    check(run(&quick, seen(3)) == .unlock(score: 1), "a clear match unlocks after 3 reads")
+    var borderline = UnlockDecider(template: [1, 0])
+    let fair: [Float] = [0.65, sqrt(1 - 0.65 * 0.65)]   // scores 0.65: passes the cut-off, not clear enough for 3 reads
+    check(run(&borderline, seen(5, embedding: fair)) == .none && borderline.feed(seen(1, embedding: fair)[0]) != .none,
+          "a borderline match waits for 6 reads")
     var dark = UnlockDecider(template: [1, 0])
     check(run(&dark, seen(12, luma: 20)) == .unlock(score: 1), "in the dark: your face unlocks the same way, no glow")
     var stranger = UnlockDecider(template: [1, 0])

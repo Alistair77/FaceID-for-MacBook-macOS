@@ -81,83 +81,6 @@ func screenIsLocked() -> Bool {
     (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
 
-/// One level above the system's lock-screen shield (the probe confirmed windows here are visible while locked).
-let shieldLevel = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
-
-// MARK: - Face ID indicator hanging from the notch
-
-final class LockIsland {
-    enum State { case scanning, success, failed }
-    final class Model: ObservableObject { @Published var state = State.scanning }
-
-    private let model = Model()
-    private var window: NSWindow?
-    private var generation = 0
-    var isVisible: Bool { window != nil }
-
-    func show(_ state: State) {
-        generation += 1
-        withAnimation(.easeOut(duration: 0.25)) { model.state = state }
-        guard window == nil, let screen = NSScreen.screens.first else { return }
-        let host = NSHostingView(rootView: IslandView(model: model, notch: max(screen.safeAreaInsets.top, 24)))
-        let size = host.fittingSize
-        let window = NSWindow(contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
-                                                  width: size.width, height: size.height),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.level = shieldLevel
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        window.alphaValue = 0
-        window.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; window.animator().alphaValue = 1 }
-        self.window = window
-    }
-
-    func hide(after delay: Double = 0) {
-        let expected = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, generation == expected, let window else { return }   // a newer show() wins
-            self.window = nil
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; window.animator().alphaValue = 0 },
-                                                 completionHandler: { window.orderOut(nil) })
-        }
-    }
-}
-
-struct IslandView: View {
-    @ObservedObject var model: LockIsland.Model
-    let notch: CGFloat
-
-    var body: some View {
-        Image(systemName: icon)
-            .font(.system(size: 22, weight: .medium))
-            .foregroundStyle(tint)
-            .symbolEffect(.pulse, isActive: model.state == .scanning)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: 210)   // a little wider than the notch, so it reads as the notch growing
-            .padding(.top, notch + 6)
-            .padding(.bottom, 12)
-            .background(Color.black)
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
-            .accessibilityElement()
-            .accessibilityLabel(label)
-    }
-
-    private var icon: String {
-        switch model.state { case .scanning: "faceid"; case .success: "checkmark.circle.fill"; case .failed: "faceid" }
-    }
-    private var tint: Color {
-        switch model.state { case .scanning: .white; case .success: .green; case .failed: .white.opacity(0.4) }
-    }
-    private var label: String {
-        switch model.state { case .scanning: "Face ID scanning"; case .success: "Face recognised"; case .failed: "Face not recognised" }
-    }
-}
-
 // MARK: - Lock-screen watcher
 
 /// Unlocks Apple's own lock screen with your face; Touch ID and password keep working underneath.
@@ -165,7 +88,6 @@ final class LockWatcher {
     var onLock: (() -> Void)?
 
     private let capture = FaceCapture()
-    private let island = LockIsland()
     private var locked = false
     private var running = false
     private var decider: UnlockDecider?
@@ -177,18 +99,24 @@ final class LockWatcher {
     private var typeFailures = 0
     private var lastManualUnlock = Date()   // FaceLock starts at login, which is a password unlock
     private var lastTyped = Date.distantPast
+    private var scanStarted = Date.distantPast
+    private var scanID = 0
+    private var password: String?          // decrypted and checked while the camera looks, so a match types at once
+    private var passwordChecked = false
+    private var waitingMatch: (score: Float, summary: String)?   // a match that beat the password check
 
     func start() {
         // Without this, macOS App Naps FaceLock while locked and the touch check below barely runs (seen in testing).
         noNap = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                       reason: "Watching for your face at the lock screen")
         do { try capture.configure() } catch { logEvent("camera: \(error)") }
+        DispatchQueue.global(qos: .utility).async { _ = FaceCapture.sface }   // compile now, not during the first scan
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setLocked(true) }
         distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.setLocked(false) }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.woke() }
         // Backup: the session state is reliable even when the notifications above don't arrive.
-        Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.setLocked(screenIsLocked())
             self?.checkForTouch()
         }
@@ -223,7 +151,7 @@ final class LockWatcher {
             }
         } else {
             stopAttempt()
-            island.hide()
+            forgetPassword()
             let byFace = Date().timeIntervalSince(lastTyped) < 6
             if !byFace { lastManualUnlock = Date(); faceFailures = 0; typeFailures = 0 }
             logEvent(byFace ? "unlocked by face" : "unlocked by Touch ID / password")
@@ -257,17 +185,29 @@ final class LockWatcher {
         guard let enrollment = try? loadEnrollment() else { return }
         logEvent("scanning (\(trigger))")
         decider = UnlockDecider(template: enrollment.template)
-        deadline = Date().addingTimeInterval(seconds)
+        scanStarted = Date()
+        deadline = scanStarted.addingTimeInterval(seconds)
         running = true
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            capture.start(embedEvery: 2) { sample in DispatchQueue.main.async { self.handle(sample) } }
+            capture.start(embedEvery: 1) { sample in DispatchQueue.main.async { self.handle(sample) } }
+        }
+        forgetPassword()
+        let id = scanID
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let saved = loadPassword()
+            let ok = saved.map(passwordIsCorrect) ?? false
+            DispatchQueue.main.async { [self] in
+                guard id == scanID else { return }   // a newer scan or an unlock happened meanwhile
+                password = ok ? saved : nil
+                passwordChecked = true
+                if let match = waitingMatch { waitingMatch = nil; typePassword(match.score, match.summary) }
+            }
         }
     }
 
     private func handle(_ s: FrameSample) {
         guard running, var current = decider else { return }
         if Date() > deadline { finish("timed out", countsAsFailure: current.sawFace); return }
-        if s.faceCount == 1, !island.isVisible { island.show(.scanning) }
         let action = current.feed(s)
         decider = current
         act(action)
@@ -282,37 +222,42 @@ final class LockWatcher {
     }
 
     private func unlock(_ score: Float) {
-        let summary = decider?.summary ?? ""
+        let summary = (decider?.summary ?? "") + String(format: " · %.1fs after the touch", Date().timeIntervalSince(scanStarted))
         stopAttempt()
-        guard let password = loadPassword(), passwordIsCorrect(password) else {
+        if passwordChecked { typePassword(score, summary) } else { waitingMatch = (score, summary) }
+    }
+
+    private func typePassword(_ score: Float, _ summary: String) {
+        defer { forgetPassword() }
+        guard let password else {
             logEvent("face matched, but the saved password no longer works. Open FaceLock and enter it again")
             typeFailures = 2   // pause until a manual unlock
-            island.show(.failed)
-            island.hide(after: 1.2)
             return
         }
         logEvent(String(format: "face matched (%.2f) · %@ → unlocking", score, summary))
-        island.show(.success)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)   // felt if a finger is on the trackpad
         lastTyped = Date()
         typeIntoLockScreen(password)
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
             guard locked else { return }
             typeFailures += 1
             logEvent("typed the password but the Mac is still locked (\(typeFailures)/2)")
-            island.hide()
         }
+    }
+
+    /// Drops the decrypted password and cancels any check still running.
+    private func forgetPassword() {
+        scanID += 1
+        password = nil
+        passwordChecked = false
+        waitingMatch = nil
     }
 
     private func finish(_ reason: String, countsAsFailure: Bool) {
         let summary = decider?.summary ?? ""
         stopAttempt()
-        if countsAsFailure {
-            faceFailures += 1
-            island.show(.failed)
-            island.hide(after: 1.0)
-        } else {
-            island.hide()
-        }
+        forgetPassword()
+        if countsAsFailure { faceFailures += 1 }
         logEvent("no unlock: \(reason) · \(summary)" + (countsAsFailure ? " (\(faceFailures)/5)" : ""))
     }
 

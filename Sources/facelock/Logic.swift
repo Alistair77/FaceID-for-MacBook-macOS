@@ -175,7 +175,10 @@ struct EnrollmentProgress {
 
 // MARK: - Unlock decision (shared by the lock screen and the panel's Test unlock)
 
-let probeCount = 6          // embeddings needed for a match (~0.6 s at 20 fps in light, every 2nd frame; longer in the dark)
+let probeCount = 6          // embeddings needed for a normal match (~0.3 s at 20 fps in light; longer in the dark)
+// A clear match unlocks after fewer reads. Owner's lit attempts scored 0.76–0.94, so most unlock after 3 reads.
+let quickProbeCount = 3
+let quickMatchThreshold: Float = 0.75
 let scanSeconds = 10.0      // in the dark the camera takes ~2–3 s to open up its exposure, so allow more than in light
 // shortcut: in the dark, frames reach Vision quality 0.12–0.14 at best (measured 21 Dec 2026), below `minQuality`.
 // Matching uses them anyway; the 0.60 cut-off still has to pass on the median of 6. Re-check when impostor testing starts.
@@ -183,8 +186,8 @@ let minMatchQuality = 0.1
 
 /// Unlocks as soon as the median of the last few face embeddings matches, in any light. Nothing is shown.
 // Security trade-off chosen by the user (21 Dec 2026): there is NO liveness check, so a photo or video of the
-// registered face can unlock. A dark-room photo check needs the screen to light your face, but macOS shows only
-// tiny windows above the lock screen (a 60×60 dot appeared, a 300×300 square and full-screen windows didn't).
+// registered face can unlock. A dark-room photo check needs the screen to light your face, but macOS 27 draws its
+// lock screen above every app window, even at the maximum window level (tested 21 Dec 2026), so nothing can show.
 struct UnlockDecider {
     enum Action: Equatable { case none, unlock(score: Float), fail(String) }
 
@@ -205,9 +208,8 @@ struct UnlockDecider {
         guard let e = s.embedding, e.count == template.count else { return .none }
         reads += 1
         probes = Array((probes + [e]).suffix(probeCount))
-        if probes.count == probeCount, let score = matchScore(probes: probes, template: template), score >= matchThreshold {
-            return .unlock(score: score)
-        }
+        guard probes.count >= quickProbeCount, let score = matchScore(probes: probes, template: template) else { return .none }
+        if score >= quickMatchThreshold || (probes.count == probeCount && score >= matchThreshold) { return .unlock(score: score) }
         return .none
     }
 
