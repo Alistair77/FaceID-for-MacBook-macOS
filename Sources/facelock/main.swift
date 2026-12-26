@@ -116,6 +116,16 @@ func selftest() -> Bool {
     let probe = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1, height: 1), styleMask: .borderless, backing: .buffered, defer: false)
     check(LockSpace.add(probe), "macOS accepts a window into its lock-screen layer")
 
+    let openings = (0...30).map { IslandView.opening(at: Double($0) / 60) }
+    check(openings[0] == (0, 0) && openings[30] == (1, 1), "the padlock starts closed and ends open")
+    check(zip(openings, openings.dropFirst()).allSatisfy { $0.lift <= $1.lift && $0.swing <= $1.swing }, "the padlock never moves back while opening")
+
+    check(IslandView.shake(at: 0) == 0 && abs(IslandView.shake(at: 0.9)) < 0.5, "the padlock's shake starts and ends at rest")
+    let island = IslandView(notch: 200, height: 38, scale: 2, still: false)
+    let shown = NSWindow(contentRect: island.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    shown.contentView = island
+    check(island.layer?.isGeometryFlipped == true, "the padlock is the right way up in a real window")
+
     var reg = EnrollmentProgress()
     for s in frames(15) + frames(5, yaw: -0.4) + frames(5, yaw: 0.4) + frames(5, pitch: 0.3) + frames(5, pitch: -0.3) { reg.feed(s) }
     check(reg.result?.calibration == Calibration(leftYawSign: -1, upPitchSign: 1), "registration learns your left and up")

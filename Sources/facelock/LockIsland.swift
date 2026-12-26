@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The WindowServer layer macOS uses for notifications on the lock screen. Ordinary windows are covered there at any level.
 /// Private SkyLight calls, as used by github.com/Lakr233/SkyLightWindow (MIT). They change no security setting.
@@ -29,38 +28,42 @@ enum LockSpace {
     }
 }
 
-/// Grows out of the notch, on the lock screen and through the unlock. It only shows state: it never takes clicks or keys.
+/// The widened notch, on the lock screen and through the unlock. It only shows state: it never takes clicks or keys.
 final class LockIsland {
-    enum State { case scanning, recognised, failed }
-    final class Model: ObservableObject { @Published var state = State.scanning }
-
-    private let model = Model()
+    private var view: IslandView?
     private var window: NSWindow?
     private var generation = 0
 
-    func show(_ state: State) {
+    func show(_ state: IslandView.State) {
         generation += 1
-        withAnimation(.easeOut(duration: 0.25)) { model.state = state }
+        if window == nil { open() }
+        view?.set(state)
+    }
+
+    private func open() {
         // The screen you're looking at: the one with the notch and camera, even if another is the main display.
-        guard window == nil, let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
-        let host = NSHostingView(rootView: IslandView(model: model, notch: max(screen.safeAreaInsets.top, 24)))
-        let size = host.fittingSize
+        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
+        let height = max(screen.safeAreaInsets.top, 28)
+        let sides = (screen.auxiliaryTopLeftArea?.width ?? 0) + (screen.auxiliaryTopRightArea?.width ?? 0)
+        let view = IslandView(notch: sides > 0 ? screen.frame.width - sides : 0, height: height, scale: screen.backingScaleFactor,
+                              still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let size = view.frame.size
         let window = NSWindow(contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
                                                   width: size.width, height: size.height),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = host
+        window.contentView = view
         window.isOpaque = false
         window.backgroundColor = .clear
+        window.hasShadow = false
         window.ignoresMouseEvents = true
         window.canBecomeVisibleWithoutLogin = true
         window.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        window.alphaValue = 0
         let aboveLock = LockSpace.add(window)
         window.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; window.animator().alphaValue = 1 }
         self.window = window
+        self.view = view
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             // Front to back, so ours before loginwindow's means it's drawn over the lock screen.
             let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -75,41 +78,9 @@ final class LockIsland {
         let expected = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, generation == expected, let window else { return }   // a newer show() wins
-            self.window = nil
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; window.animator().alphaValue = 0 },
-                                                 completionHandler: { window.orderOut(nil) })
-        }
-    }
-}
-
-struct IslandView: View {
-    @ObservedObject var model: LockIsland.Model
-    let notch: CGFloat
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: model.state == .recognised ? "checkmark.circle.fill" : "faceid")
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(model.state == .recognised ? Color.green : .white.opacity(model.state == .failed ? 0.5 : 1))
-                .symbolEffect(.pulse, isActive: model.state == .scanning)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(height: 32)
-            Text(text).font(.caption.weight(.medium)).foregroundStyle(.white)
-        }
-        .frame(width: 230)   // a little wider than the notch, so it reads as the notch growing
-        .padding(.top, notch + 6)
-        .padding(.bottom, 12)
-        .background(Color.black)
-        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
-        .accessibilityElement()
-        .accessibilityLabel(text)
-    }
-
-    private var text: String {
-        switch model.state {
-        case .scanning: "Checking your face"
-        case .recognised: "Face recognised"
-        case .failed: "Use Touch ID or password"
+            view?.set(.hidden)
+            (self.window, view) = (nil, nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { window.orderOut(nil) }   // once the notch has closed
         }
     }
 }

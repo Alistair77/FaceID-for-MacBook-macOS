@@ -20,7 +20,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 
 - **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
 - **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
-- **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. The notch shows what's happening, right on the lock screen: "Checking your face", then a green tick, or "Use Touch ID or password". You also feel a soft tap if your finger is on the trackpad.
+- **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. The notch widens on the lock screen: a padlock on the left, turning rings on the right while it checks. A match turns the rings into a green tick, and the padlock springs open when the Mac really unlocks. If it isn't you, the padlock shakes. You also feel it if your finger is on the trackpad. The design is explained in [docs/UNLOCK-DESIGN.md](docs/UNLOCK-DESIGN.md).
 - **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds (or 40 reads of your face) while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
@@ -57,7 +57,8 @@ unlock = verify the saved password with OpenDirectory, then type it into Apple's
 | Camera, Vision landmarks, face alignment and SFace | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
 | Face-recognition model (Core ML) and its converter | [`Model/`](Model) |
 | Lock-screen watcher and password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
-| Status at the notch, on the lock screen | [`LockIsland.swift`](Sources/facelock/LockIsland.swift) |
+| Showing the notch status on the lock screen | [`LockIsland.swift`](Sources/facelock/LockIsland.swift) |
+| Padlock, rings and tick | [`IslandView.swift`](Sources/facelock/IslandView.swift) |
 | Secure Enclave encryption and the saved face and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
 | Menu-bar app and registration panel (SwiftUI) | [`App.swift`](Sources/facelock/App.swift) |
 | Testing other people's faces | [`FaceTest.swift`](Sources/facelock/FaceTest.swift) |

@@ -147,7 +147,8 @@ final class LockWatcher {
             let byFace = Date().timeIntervalSince(lastTyped) < 6
             if !byFace { lastManualUnlock = Date(); faceFailures = 0; typeFailures = 0 }
             logEvent(byFace ? "unlocked by face" : "unlocked by Touch ID / password")
-            byFace ? island.hide(after: 1.8) : island.hide()   // the tick stays up while the desktop appears
+            if byFace { island.show(.unlocked) }   // the padlock opens only now, when the Mac really is unlocked
+            island.hide(after: byFace ? 1.2 : 0)   // 0.3 s of that is the lock screen fading
             onUnlock?()
         }
     }
@@ -226,8 +227,7 @@ final class LockWatcher {
         guard let password else {
             logEvent("face matched, but the saved password no longer works. Open FaceLock and enter it again")
             typeFailures = 2   // pause until a manual unlock
-            island.show(.failed)
-            island.hide(after: 2)
+            showFailure()
             return
         }
         logEvent(String(format: "face matched (%.2f) · %@ → unlocking", score, summary))
@@ -238,13 +238,23 @@ final class LockWatcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
             guard locked else { return }
             typeFailures += 1
-            island.show(.failed)
-            island.hide(after: 2)
+            showFailure()
             logEvent("typed the password but the Mac is still locked (\(typeFailures)/2)")
         }
     }
 
     /// Drops this scan's checked password and cancels any check still running.
+    /// The padlock shakes, with two taps if a finger is on the trackpad.
+    private func showFailure() {
+        island.show(.failed)
+        island.hide(after: 1.2)
+        for delay in [0, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            }
+        }
+    }
+
     private func forgetPassword() {
         scanID += 1
         password = nil
@@ -258,8 +268,7 @@ final class LockWatcher {
         forgetPassword()
         if countsAsFailure {
             faceFailures += 1
-            island.show(.failed)
-            island.hide(after: 2)
+            showFailure()
         } else {
             island.hide()   // nobody there
         }
