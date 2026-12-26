@@ -1,3 +1,4 @@
+import AppKit
 import CoreML
 import CoreVideo
 import Foundation
@@ -68,6 +69,17 @@ func selftest() -> Bool {
     check(run(&stranger, seen(maxReads - 1, embedding: [0, 1])) == .none
           && stranger.feed(seen(1, embedding: [0, 1])[0]) == .fail("no match in \(maxReads) reads"),
           "someone else's face never unlocks, and the scan stops after \(maxReads) reads")
+    var close = UnlockDecider(template: [1, 0])
+    _ = run(&close, seen(6, embedding: [0, 1]) + seen(4, embedding: [0.5, sqrt(0.75)]) + seen(6, embedding: [0, 1]))
+    check(close.best.map { abs($0 - 0.5) < 1e-6 } == true, "a face test keeps the highest score a scan reached")
+    func test(_ who: FaceTest.Who, _ name: String, _ best: Float, _ unlocked: Bool = false) -> FaceTest {
+        FaceTest(date: Date(), who: who, name: name, unlocked: unlocked, best: best, scores: [], brightness: 0, registration: "")
+    }
+    check(summarise([test(.stranger, "A", 0.2), test(.stranger, "a", 0.4), test(.stranger, "B", 0.7, true), test(.me, "", 0.8, true)])
+          == [FaceTestSummary(who: .stranger, people: 2, scans: 3, unlocked: 1, lowest: 0.2, highest: 0.7),
+              FaceTestSummary(who: .me, people: 1, scans: 1, unlocked: 1, lowest: 0.8, highest: 0.8)],
+          "face test results count people, not just scans")
+    check(abs(highestPossibleRate(people: 10) - 0.26) < 0.005, "10 people kept out still allows up to 26%")
     var half = UnlockDecider(template: [1, 0])
     check(run(&half, seen(3, embedding: [0, 1]) + seen(3)) == .none && half.feed(seen(1)[0]) != .none,
           "3 matching reads of 6 are not enough, 4 are")
@@ -99,6 +111,10 @@ func selftest() -> Bool {
     } else {
         check(false, "could not create test pixel buffer")
     }
+
+    _ = NSApplication.shared
+    let probe = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1, height: 1), styleMask: .borderless, backing: .buffered, defer: false)
+    check(LockSpace.add(probe), "macOS accepts a window into its lock-screen layer")
 
     var reg = EnrollmentProgress()
     for s in frames(15) + frames(5, yaw: -0.4) + frames(5, yaw: 0.4) + frames(5, pitch: 0.3) + frames(5, pitch: -0.3) { reg.feed(s) }

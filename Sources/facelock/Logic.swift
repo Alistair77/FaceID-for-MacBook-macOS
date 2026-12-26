@@ -201,15 +201,15 @@ let scanSeconds = 10.0      // in the dark the camera takes ~2–3 s to open up 
 // Matching uses them anyway; the 0.60 cut-off still has to pass on the median of 6. Re-check when impostor testing starts.
 let minMatchQuality = 0.1
 
-/// Unlocks as soon as the median of the last few face embeddings matches, in any light. Nothing is shown.
+/// Unlocks as soon as the median of the last few face embeddings matches, in any light.
 // Security trade-off chosen by the user (21 Dec 2026): there is NO liveness check, so a photo or video of the
-// registered face can unlock. A dark-room photo check needs the screen to light your face, but macOS 27 draws its
-// lock screen above every app window, even at the maximum window level (tested 21 Dec 2026), so nothing can show.
+// registered face can unlock.
 struct UnlockDecider {
     enum Action: Equatable { case none, unlock(score: Float), fail(String) }
 
     let template: [Float]
     private(set) var sawFace = false
+    private(set) var best: Float?   // highest full 6-read score so far
     private var probes: [[Float]] = []
     private var lumas: [Double] = []
     private var faceFrames = 0
@@ -226,6 +226,7 @@ struct UnlockDecider {
         reads += 1
         probes = Array((probes + [e]).suffix(probeCount))
         guard probes.count >= quickProbeCount, let score = matchScore(probes: probes, template: template) else { return .none }
+        if probes.count == probeCount { best = max(best ?? score, score) }
         if score >= quickMatchThreshold || (probes.count == probeCount && score >= matchThreshold) { return .unlock(score: score) }
         return reads >= maxReads ? .fail("no match in \(maxReads) reads") : .none
     }

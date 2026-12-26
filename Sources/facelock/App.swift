@@ -397,17 +397,20 @@ final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var panel: NotchPanel!
     private let model = FaceModel()
     private let watcher = LockWatcher()
+    private let faceTest = FaceTestModel()
+    private var testWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "faceid", accessibilityDescription: "Face unlock")
         statusItem.button?.target = self
-        statusItem.button?.action = #selector(toggle)
+        statusItem.button?.action = #selector(clicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         let host = NSHostingView(rootView: PanelView(model: model, close: { [weak self] in self?.hide() }))
         panel = NotchPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -419,7 +422,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.level = .statusBar   // above the menu bar, so it drops out of the notch
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        watcher.onLock = { [weak self] in if self?.panel.isVisible == true { self?.hide() } }
+        watcher.onLock = { [weak self] in
+            if self?.panel.isVisible == true { self?.hide() }
+            self?.testWindow?.close()   // frees the camera for the lock screen
+        }
         watcher.onUnlock = { [weak self] in self?.model.approve() }
         FaceStore.shared.migrate()
         watcher.start()
@@ -428,7 +434,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if model.setupNeeded { show() }   // otherwise stay quietly in the menu bar
     }
 
-    @objc private func toggle() { panel.isVisible ? hide() : show() }
+    /// Click for the panel; right-click (or Control-click) for the menu.
+    @objc private func clicked() {
+        let event = NSApp.currentEvent
+        guard event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true else {
+            panel.isVisible ? hide() : show()
+            return
+        }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Test Other Faces…", action: #selector(openFaceTest), keyEquivalent: "").target = self
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil   // so a plain click opens the panel again
+    }
+
+    @objc private func openFaceTest() {
+        if panel.isVisible { hide() }
+        if testWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: FaceTestView(model: faceTest)))
+            window.title = "Test Other Faces"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            testWindow = window
+            faceTest.open()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        testWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === testWindow else { return }
+        faceTest.close()
+        testWindow = nil
+    }
 
     private func frames() -> (hidden: NSRect, shown: NSRect)? {
         guard let screen = NSScreen.screens.first else { return nil }   // the built-in display, where the notch is

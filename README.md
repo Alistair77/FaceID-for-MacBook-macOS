@@ -20,8 +20,8 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 
 - **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
 - **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
-- **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. Nothing is drawn on the lock screen (macOS 27 draws it above every app window), so the feedback is the camera light, a soft trackpad tap and the unlock itself.
-- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds (or 40 reads of your face) while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face, because no app window shows above the lock screen.
+- **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. The notch shows what's happening, right on the lock screen: "Checking your face", then a green tick, or "Use Touch ID or password". You also feel a soft tap if your finger is on the trackpad.
+- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds (or 40 reads of your face) while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
 ## Screenshots
@@ -57,8 +57,10 @@ unlock = verify the saved password with OpenDirectory, then type it into Apple's
 | Camera, Vision landmarks, face alignment and SFace | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
 | Face-recognition model (Core ML) and its converter | [`Model/`](Model) |
 | Lock-screen watcher and password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
+| Status at the notch, on the lock screen | [`LockIsland.swift`](Sources/facelock/LockIsland.swift) |
 | Secure Enclave encryption and the saved face and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
 | Menu-bar app and registration panel (SwiftUI) | [`App.swift`](Sources/facelock/App.swift) |
+| Testing other people's faces | [`FaceTest.swift`](Sources/facelock/FaceTest.swift) |
 | Commands and self-test | [`main.swift`](Sources/facelock/main.swift) |
 
 macOS doesn't let apps add a new unlock method to the lock screen. FaceLock is a background app that does what you would do: it types your password, but only after your face matches. Why this route was chosen over authorization plugins, and how real Face ID works, is in [docs/RESEARCH.md](docs/RESEARCH.md).
@@ -94,6 +96,12 @@ Run the tests with:
 swift build && .build/debug/facelock selftest
 ```
 
+## Test other people's faces
+
+Right-click the FaceLock icon in the menu bar and choose **Test Other Faces…**. Ask someone first, then have them look at the camera for a few seconds. FaceLock runs the lock screen's own rule on them and shows their best score and whether they would have got in. You can also test a photo or video of yourself. Only the nickname and scores are saved, in `~/Library/Application Support/facelock/face-tests.json`, never pictures or face data.
+
+Close relatives are the hardest test. A handful of people can reveal a problem, but can't prove a low false-match rate: with 10 people kept out, the true rate could still be up to 26%. Test again after registering again or adding a lighting.
+
 ## Face recognition
 
 Each frame, Vision finds the eyes, nose tip and mouth corners. FaceLock rotates and scales the face onto the same 112 × 112 template the model was trained on, and **SFace** turns it into 128 numbers that describe who you are. A match is the cosine similarity between those numbers and your registered face.
@@ -126,7 +134,8 @@ What protects you:
 Known limits:
 
 - While FaceLock is running, your password stays in its memory so it can type it at the lock screen. Other apps can't read it, but an administrator (root) who has turned off macOS's protections could.
-- There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped: it needs the screen to light your face, and macOS 27 draws the lock screen above every app window, even at the highest window level.
+- There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped because its light was hidden behind the lock screen.
+- The status on the lock screen uses a private macOS layer (SkyLight), as in [SkyLightWindow](https://github.com/Lakr233/SkyLightWindow). Tested on macOS 27.3. A macOS update could stop it showing; unlocking doesn't depend on it.
 - In dim light FaceLock also reads lower-quality frames (Vision quality 0.1 and up instead of 0.2). The 0.60 cut-off still applies to the median of 6 reads.
 - The match cut-off (0.60) was set from the owner's own scores: 0.94 right after registering, then 0.60 to 0.84 over the following days. It hasn't been tested against other people's faces on this camera, so the false-match rate is unknown.
 - People who look like you are more likely to match, especially twins, siblings and children. Apple gives the same warning for Face ID.
@@ -145,7 +154,7 @@ Then remove FaceLock from **System Settings → Privacy & Security → Accessibi
 
 ## Roadmap
 
-- A liveness check that works within macOS's lock-screen limits.
+- A check that tells a real face from a photo or video.
 - Face unlock for `sudo` (PAM).
 
 ---

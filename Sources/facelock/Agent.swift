@@ -76,6 +76,7 @@ final class LockWatcher {
     var onUnlock: (() -> Void)?
 
     private let capture = FaceCapture()
+    private let island = LockIsland()
     private var locked = false
     private var running = false
     private var decider: UnlockDecider?
@@ -132,6 +133,7 @@ final class LockWatcher {
         if now {
             lockedAt = Date()
             logEvent("locked")
+            island.hide()
             onLock?()
             // One diagnostic line: if touches still aren't noticed, this shows whether input is visible while locked.
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [self] in
@@ -145,6 +147,7 @@ final class LockWatcher {
             let byFace = Date().timeIntervalSince(lastTyped) < 6
             if !byFace { lastManualUnlock = Date(); faceFailures = 0; typeFailures = 0 }
             logEvent(byFace ? "unlocked by face" : "unlocked by Touch ID / password")
+            byFace ? island.hide(after: 1.8) : island.hide()   // the tick stays up while the desktop appears
             onUnlock?()
         }
     }
@@ -175,6 +178,7 @@ final class LockWatcher {
         if let reason = blocker() { logEvent("face unlock off: \(reason)"); return }
         guard let enrollment = FaceStore.shared.enrollment, let saved = FaceStore.shared.password else { return }
         logEvent("scanning (\(trigger))")
+        island.show(.scanning)
         decider = UnlockDecider(template: enrollment.template)
         scanStarted = Date()
         deadline = scanStarted.addingTimeInterval(seconds)
@@ -222,15 +226,20 @@ final class LockWatcher {
         guard let password else {
             logEvent("face matched, but the saved password no longer works. Open FaceLock and enter it again")
             typeFailures = 2   // pause until a manual unlock
+            island.show(.failed)
+            island.hide(after: 2)
             return
         }
         logEvent(String(format: "face matched (%.2f) · %@ → unlocking", score, summary))
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)   // felt if a finger is on the trackpad
+        island.show(.recognised)
         lastTyped = Date()
         typeIntoLockScreen(password)
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
             guard locked else { return }
             typeFailures += 1
+            island.show(.failed)
+            island.hide(after: 2)
             logEvent("typed the password but the Mac is still locked (\(typeFailures)/2)")
         }
     }
@@ -247,7 +256,13 @@ final class LockWatcher {
         let summary = decider?.summary ?? ""
         stopAttempt()
         forgetPassword()
-        if countsAsFailure { faceFailures += 1 }
+        if countsAsFailure {
+            faceFailures += 1
+            island.show(.failed)
+            island.hide(after: 2)
+        } else {
+            island.hide()   // nobody there
+        }
         logEvent("no unlock: \(reason) · \(summary)" + (countsAsFailure ? " (\(faceFailures)/5)" : ""))
     }
 
