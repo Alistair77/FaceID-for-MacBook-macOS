@@ -76,7 +76,7 @@ final class LockWatcher {
     var onUnlock: (() -> Void)?
 
     private let capture = FaceCapture()
-    private let island = LockIsland()
+    let island = LockIsland()
     private var locked = false
     private var running = false
     private var decider: UnlockDecider?
@@ -98,7 +98,10 @@ final class LockWatcher {
         // Without this, macOS App Naps FaceLock while locked and the touch check below barely runs (seen in testing).
         noNap = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                       reason: "Watching for your face at the lock screen")
-        do { try capture.configure() } catch { logEvent("camera: \(error)") }
+        // On a new Mac the first camera question comes with "Get Started", not the moment FaceLock opens.
+        if AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+            do { try capture.configure() } catch { logEvent("camera: \(error)") }
+        }
         DispatchQueue.global(qos: .utility).async { _ = FaceCapture.sface }   // compile now, not during the first scan
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setLocked(true) }
@@ -109,8 +112,8 @@ final class LockWatcher {
             self?.setLocked(screenIsLocked())
             self?.checkForTouch()
         }
-        // Asking creates the Accessibility entry for exactly this signed app (a manually added one may not match).
-        if !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
+        // Already set up, but the permission is gone (say, after an update): ask again. During setup the panel asks.
+        if FaceStore.shared.needsApproval, !CGPreflightPostEventAccess() { CGRequestPostEventAccess() }
         logEvent("lock screen watcher on: \(blocker() ?? "ready")")
     }
 
@@ -147,8 +150,7 @@ final class LockWatcher {
             let byFace = Date().timeIntervalSince(lastTyped) < 6
             if !byFace { lastManualUnlock = Date(); faceFailures = 0; typeFailures = 0 }
             logEvent(byFace ? "unlocked by face" : "unlocked by Touch ID / password")
-            if byFace { island.show(.unlocked) }   // the padlock opens only now, when the Mac really is unlocked
-            island.hide(after: byFace ? 1.2 : 0)   // 0.3 s of that is the lock screen fading
+            byFace ? island.finish() : island.hide()   // the padlock opens only now, when the Mac really is unlocked
             onUnlock?()
         }
     }
@@ -178,6 +180,7 @@ final class LockWatcher {
         guard locked, !running else { return }
         if let reason = blocker() { logEvent("face unlock off: \(reason)"); return }
         guard let enrollment = FaceStore.shared.enrollment, let saved = FaceStore.shared.password else { return }
+        do { try capture.configure() } catch { logEvent("camera: \(error)"); return }   // first scan since setup
         logEvent("scanning (\(trigger))")
         island.show(.scanning)
         decider = UnlockDecider(template: enrollment.template)
@@ -244,7 +247,7 @@ final class LockWatcher {
     }
 
     /// Drops this scan's checked password and cancels any check still running.
-    /// The padlock shakes, with two taps if a finger is on the trackpad.
+    /// The padlock or face shakes, with two taps if a finger is on the trackpad.
     private func showFailure() {
         island.show(.failed)
         island.hide(after: 1.2)

@@ -1,0 +1,10 @@
+The first time you open FaceLock, your Mac may say it can't check it.
+That's because FaceLock isn't registered with Apple. You only do this once:
+
+1. Drag FaceLock onto the Applications folder.
+2. Open FaceLock. When your Mac stops it, click Done (not Move to Trash).
+3. Open System Settings, then Privacy & Security.
+4. Scroll down to "FaceLock was blocked" and click Open Anyway.
+
+Only do this if you downloaded FaceLock from
+https://github.com/Alistair77/FaceID-for-MacBook-macOS

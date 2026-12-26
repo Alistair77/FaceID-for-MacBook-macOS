@@ -93,7 +93,7 @@ final class FaceStore {
         for url in [file, oldFace, oldPassword] where FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
-        password = nil
+        (password, enrollment) = (nil, nil)
     }
 
     /// Moves the two old files into the protected one, so updating doesn't mean registering again.

@@ -145,12 +145,12 @@ struct EnrollmentProgress {
 
     var instruction: String {
         switch step {
-        case .straight: "Look straight at the camera"
-        case .left: "Slowly turn your head to your left"
-        case .right: "Now turn to your right"
+        case .straight: "Look straight ahead"
+        case .left: "Turn your head left"
+        case .right: "Now turn right"
         case .up: "Now look up"
-        case .down: "Now look down"
-        case .done: "Face registered ✅"
+        case .down: "Look down"
+        case .done: "All done"
         }
     }
 

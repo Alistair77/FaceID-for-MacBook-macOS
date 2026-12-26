@@ -28,13 +28,26 @@ enum LockSpace {
     }
 }
 
-/// The widened notch, on the lock screen and through the unlock. It only shows state: it never takes clicks or keys.
+/// Where Face Unlock shows itself on the lock screen.
+enum UnlockStyle: String, CaseIterable {
+    case centre = "Centre of the Screen", soft = "Centre, Soft Shadow", notch = "Small, at the Notch"
+
+    /// Short names for the picker. The raw values are saved, so they stay as they are.
+    var title: String { switch self { case .centre: "Disc"; case .soft: "Blur"; case .notch: "Notch" } }
+
+    static var chosen: UnlockStyle {
+        get { UserDefaults.standard.string(forKey: "unlockStyle").flatMap(UnlockStyle.init) ?? .centre }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "unlockStyle") }
+    }
+}
+
+/// Face Unlock's status, on the lock screen and through the unlock. It only shows state: it never takes clicks or keys.
 final class LockIsland {
-    private var view: IslandView?
+    private var view: UnlockView?
     private var window: NSWindow?
     private var generation = 0
 
-    func show(_ state: IslandView.State) {
+    func show(_ state: UnlockView.State) {
         generation += 1
         if window == nil { open() }
         view?.set(state)
@@ -43,12 +56,19 @@ final class LockIsland {
     private func open() {
         // The screen you're looking at: the one with the notch and camera, even if another is the main display.
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
-        let height = max(screen.safeAreaInsets.top, 28)
-        let sides = (screen.auxiliaryTopLeftArea?.width ?? 0) + (screen.auxiliaryTopRightArea?.width ?? 0)
-        let view = IslandView(notch: sides > 0 ? screen.frame.width - sides : 0, height: height, scale: screen.backingScaleFactor,
-                              still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, view: UnlockView, top: CGFloat
+        switch UnlockStyle.chosen {
+        case .centre, .soft:
+            view = CentreView(.chosen, soft: UnlockStyle.chosen == .soft, scale: screen.backingScaleFactor, still: still)
+            top = (screen.frame.height - view.frame.height) / 2
+        case .notch:
+            let sides = (screen.auxiliaryTopLeftArea?.width ?? 0) + (screen.auxiliaryTopRightArea?.width ?? 0)
+            view = IslandView(notch: sides > 0 ? screen.frame.width - sides : 0, height: max(screen.safeAreaInsets.top, 28),
+                              scale: screen.backingScaleFactor, still: still)
+            top = 0
+        }
         let size = view.frame.size
-        let window = NSWindow(contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
+        let window = NSWindow(contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - top - size.height,
                                                   width: size.width, height: size.height),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -70,8 +90,14 @@ final class LockIsland {
             let ours = windows.firstIndex { $0[kCGWindowNumber as String] as? Int == window.windowNumber }
             let lock = windows.firstIndex { $0[kCGWindowOwnerName as String] as? String == "loginwindow" }
             let place = ours == nil ? "not on screen" : lock == nil ? "on the desktop" : ours! < lock! ? "above the lock screen" : "behind the lock screen"
-            logEvent("notch status \(place) · layer \(aboveLock ? "on" : "unavailable")")
+            logEvent("status (\(UnlockStyle.chosen)) \(place) · layer \(aboveLock ? "on" : "unavailable")")
         }
+    }
+
+    /// The Mac really is unlocked: say so, then get out of the way.
+    func finish() {
+        show(.unlocked)
+        hide(after: view?.linger ?? 0)
     }
 
     func hide(after delay: Double = 0) {
@@ -80,7 +106,7 @@ final class LockIsland {
             guard let self, generation == expected, let window else { return }   // a newer show() wins
             view?.set(.hidden)
             (self.window, view) = (nil, nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { window.orderOut(nil) }   // once the notch has closed
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { window.orderOut(nil) }   // once it has faded or closed
         }
     }
 }

@@ -9,10 +9,10 @@ enum FaceLockError: Error, CustomStringConvertible {
     case cameraDenied, noBuiltInCamera, cameraSetup, noSecureEnclave, notEnrolled, corruptTemplate, differentFace
     var description: String {
         switch self {
-        case .cameraDenied: "Camera access denied. Allow it in System Settings → Privacy & Security → Camera for the app you ran this from."
-        case .noBuiltInCamera: "No built-in camera found (external, virtual and Continuity cameras are refused on purpose)."
+        case .cameraDenied: "FaceLock needs the camera. Turn it on in System Settings → Privacy & Security → Camera."
+        case .noBuiltInCamera: "FaceLock only works with a Mac's built-in camera, and this Mac doesn't have one it can use."
         case .cameraSetup: "Could not set up the camera session."
-        case .noSecureEnclave: "This Mac has no Secure Enclave."
+        case .noSecureEnclave: "This Mac doesn't have the security chip FaceLock needs to protect your face."
         case .notEnrolled: "No face registered yet. Run: facelock app"
         case .differentFace: "That doesn't look like the registered face. Nothing was changed."
         case .corruptTemplate: "The stored face data is from an older version or was tampered with. Register again: facelock app"
@@ -120,11 +120,13 @@ func selftest() -> Bool {
     check(openings[0] == (0, 0) && openings[30] == (1, 1), "the padlock starts closed and ends open")
     check(zip(openings, openings.dropFirst()).allSatisfy { $0.lift <= $1.lift && $0.swing <= $1.swing }, "the padlock never moves back while opening")
 
-    check(IslandView.shake(at: 0) == 0 && abs(IslandView.shake(at: 0.9)) < 0.5, "the padlock's shake starts and ends at rest")
-    let island = IslandView(notch: 200, height: 38, scale: 2, still: false)
-    let shown = NSWindow(contentRect: island.frame, styleMask: .borderless, backing: .buffered, defer: false)
-    shown.contentView = island
-    check(island.layer?.isGeometryFlipped == true, "the padlock is the right way up in a real window")
+    check(UnlockView.shake(at: 0) == 0 && abs(UnlockView.shake(at: 0.9)) < 0.5, "the padlock's shake starts and ends at rest")
+    check(UnlockFace.allCases.count % 5 == 0 && UnlockFace.allCases.prefix(5).allSatisfy(\.takesExtras), "the picker's rows are full, people first")
+    for view in [IslandView(notch: 200, height: 38, scale: 2, still: false), CentreView(.smiley, soft: false, scale: 2, still: false)] {
+        let shown = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        shown.contentView = view
+        check(view.layer?.isGeometryFlipped == true, "\(type(of: view)) is the right way up in a real window")
+    }
 
     var reg = EnrollmentProgress()
     for s in frames(15) + frames(5, yaw: -0.4) + frames(5, yaw: 0.4) + frames(5, pitch: 0.3) + frames(5, pitch: -0.3) { reg.feed(s) }
