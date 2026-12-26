@@ -1,11 +1,12 @@
 import AppKit
 import AVFoundation
+import LocalAuthentication
 import SwiftUI
 
 // MARK: - Model
 
 final class FaceModel: ObservableObject {
-    enum Mode { case idle, registering, verifying }
+    enum Mode { case idle, approving, registering, addingLook, verifying }
 
     @Published var mode = Mode.idle
     @Published var faceStatus = "Starting camera…"
@@ -15,8 +16,10 @@ final class FaceModel: ObservableObject {
     @Published var centerDone = false
     @Published var active: Direction?
     @Published var detail = ""
-    @Published var registered = (try? loadEnrollment()) != nil
-    @Published var passwordSaved = loadPassword() != nil
+    @Published var registered = false
+    @Published var passwordSaved = false
+    @Published var needsApproval = false
+    @Published var confirmingErase = false
     @Published var password = ""   // cleared as soon as it's checked
     @Published var lockStatus = ""
     var staged = false   // README screenshots: a silhouette instead of the live camera, so no real face is published
@@ -25,6 +28,11 @@ final class FaceModel: ObservableObject {
     private var registration = EnrollmentProgress()
     private var decider: UnlockDecider?
     private var verifyAttempt = UUID()
+    private var look: [[Float]] = []
+    private var lookDeadline = Date.distantPast
+    private let store = FaceStore.shared
+    private var asking = false
+    private var declined = false
 
     var needsPassword: Bool { registered && !passwordSaved }
     var setupNeeded: Bool { !registered || !passwordSaved }
@@ -42,18 +50,85 @@ final class FaceModel: ObservableObject {
 
     func stop() {
         mode = .idle
+        confirmingErase = false
         DispatchQueue.global(qos: .userInitiated).async { [self] in capture.stop() }
     }
 
-    func startRegistration() {
-        registration = EnrollmentProgress()
-        mode = .registering
-        refreshRing()
+    /// Opens the saved face and password. Asked once each time FaceLock starts, and again after an unlock
+    /// if macOS closed the prompt (say, the screen locked), but not after you cancelled it yourself.
+    func approve(askedByUser: Bool = false) {
+        guard store.needsApproval, !asking, askedByUser || !declined else { return }
+        asking = true
+        touchIDOrPassword(reason: "turn on face unlock") { [self] context, error in
+            asking = false
+            declined = (error as? LAError)?.code == .userCancel
+            if let error { logEvent("face unlock not turned on: \(error.localizedDescription)") }
+            if let context { openStore(context) }
+        }
+    }
+
+    private func openStore(_ context: LAContext) {
+        do {
+            try store.open(with: context)
+            refreshLockStatus()
+            logEvent("face unlock turned on")
+        } catch {
+            refreshLockStatus()
+            lockStatus = "Your saved face couldn't be opened. Register again."
+            logEvent("could not open the saved face and password: \(error)")
+        }
+    }
+
+    /// Needs Touch ID or your password first, so nobody at your unlocked Mac can add their own face.
+    /// If a face is already saved, asks first: registering replaces it and every lighting added to it.
+    func startRegistration(confirmed: Bool = false) {
+        guard confirmed || !(registered || needsApproval) else {
+            confirmingErase = true
+            instruction = "This erases your saved face and every lighting you added."
+            return
+        }
+        confirmingErase = false
+        changeFace(reason: "register a face") { [self] in
+            registration = EnrollmentProgress()
+            mode = .registering
+            refreshRing()
+        }
+    }
+
+    func cancelErase() {
+        confirmingErase = false
+        instruction = registered ? "Nothing changed. To cover another light, use “Add this lighting”." : "Nothing changed."
+    }
+
+    /// Adds how you look in the light you're in now, so unlocking there is reliable. No head turns.
+    func startAddingLook() {
+        // Edge Light can't show on the lock screen, so a face learned with it on would be brighter than the one seen there.
+        if #available(macOS 26.2, *), AVCaptureDevice.isEdgeLightActive {
+            instruction = "Turn off Edge Light first. It doesn't show on the lock screen."
+            return
+        }
+        changeFace(reason: "add this lighting to your registered face") { [self] in
+            look = []
+            lookDeadline = Date().addingTimeInterval(15)
+            done = []; centerDone = false; active = nil
+            instruction = "Look at the camera"
+            mode = .addingLook
+        }
+    }
+
+    private func changeFace(reason: String, then begin: @escaping () -> Void) {
+        mode = .approving
+        touchIDOrPassword(reason: reason) { [self] context, _ in
+            guard mode == .approving else { return }   // panel closed meanwhile
+            guard let context else { mode = .idle; instruction = "Nothing changed: Touch ID or your password is needed."; return }
+            if store.needsApproval { openStore(context) }   // keeps the saved password
+            begin()
+        }
     }
 
     /// Same decision as the lock screen: unlocks on a face match, in any light.
     func startVerify() {
-        guard let saved = try? loadEnrollment() else { instruction = "Register your face first."; return }
+        guard let saved = store.enrollment else { instruction = "Register your face first."; return }
         decider = UnlockDecider(template: saved.template)
         done = []; centerDone = false; active = nil
         instruction = "Look at the camera"
@@ -72,22 +147,24 @@ final class FaceModel: ObservableObject {
         guard !candidate.isEmpty else { return }
         lockStatus = "Checking…"
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let ok = passwordIsCorrect(candidate) && (try? storePassword(candidate)) != nil
+            let ok = passwordIsCorrect(candidate)
             DispatchQueue.main.async { [self] in
-                refreshLockStatus()
-                if !ok { lockStatus = "That isn't your Mac login password." }
+                guard ok else { lockStatus = "That isn't your Mac login password."; return }
+                do { try store.setPassword(candidate); refreshLockStatus() } catch { lockStatus = "Could not save: \(error)" }
             }
         }
     }
 
     func removePassword() {
-        deletePassword()
-        refreshLockStatus()
+        do { try store.turnOff(); refreshLockStatus() } catch { lockStatus = "Could not turn off: \(error)" }
     }
 
     func refreshLockStatus() {
-        passwordSaved = loadPassword() != nil
-        lockStatus = !registered ? "Register your face to use it on the lock screen."
+        needsApproval = store.needsApproval
+        registered = store.enrollment != nil
+        passwordSaved = store.password != nil
+        lockStatus = needsApproval ? "Approve with Touch ID or your password to turn on face unlock."
+            : !registered ? "Register your face to use it on the lock screen."
             : !passwordSaved ? "Enter your Mac password once to unlock the lock screen with your face."
             : !CGPreflightPostEventAccess() ? "Allow FaceLock in Privacy & Security → Accessibility."
             : "Lock screen face unlock is on ✓"
@@ -105,14 +182,14 @@ final class FaceModel: ObservableObject {
                         s.yaw ?? 0, s.pitch ?? 0, s.quality ?? 0, s.frameLuma ?? 0)
 
         switch mode {
-        case .idle: break
+        case .idle, .approving: break
         case .registering:
             registration.feed(s)
             refreshRing()
             if let result = registration.result {
                 do {
-                    try saveEnrollment(result)
-                    registered = true
+                    try store.setFace(result)
+                    logEvent("face registered (brightness \(Int(s.frameLuma ?? 0)))")
                     instruction = "Face registered ✅  Try “Test unlock”."
                 } catch {
                     instruction = "Could not save: \(error)"
@@ -120,6 +197,20 @@ final class FaceModel: ObservableObject {
                 mode = .idle
                 refreshLockStatus()
             }
+        case .addingLook:
+            if let e = s.embedding { look.append(e) }
+            guard look.count >= lookReads || Date() > lookDeadline else { return }
+            mode = .idle
+            guard look.count >= lookReads, let face = store.enrollment else {
+                instruction = "Couldn't see your face well enough here. Nothing was changed."
+                return
+            }
+            do {
+                try store.setFace(face.adding(look))
+                centerDone = true
+                instruction = "This lighting is added ✅"
+                logEvent("lighting added (brightness \(Int(s.frameLuma ?? 0)))")
+            } catch { instruction = "\(error)" }
         case .verifying:
             guard var current = decider else { return }
             let action = current.feed(s)
@@ -143,8 +234,8 @@ final class FaceModel: ObservableObject {
             instruction = String(format: "Unlocked with your face ✅  (match %.2f)", score)
         case .fail(let reason):
             instruction = "Face not accepted (\(reason)). Trying Touch ID / password…"
-            touchIDOrPassword(reason: "unlock (face not recognised)") { ok in
-                DispatchQueue.main.async { self.instruction = ok ? "Unlocked with Touch ID / password ✅" : "Not unlocked ❌" }
+            touchIDOrPassword(reason: "unlock (face not recognised)") { context, _ in
+                self.instruction = context != nil ? "Unlocked with Touch ID / password ✅" : "Not unlocked ❌"
             }
         default: break
         }
@@ -221,14 +312,27 @@ struct PanelView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 52)
+            if !model.registered {
+                Text("This camera can't tell a real face from a picture: a photo or video of you could also unlock this Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 10) {
-                Button(model.registered ? "Register again" : "Register face") { model.startRegistration() }
-                    .keyboardShortcut(.defaultAction)
-                Button("Test unlock") { model.startVerify() }
-                    .disabled(!model.registered)
-                Button("Close", action: close)
-                    .keyboardShortcut(.cancelAction)
+                if model.confirmingErase {
+                    Button("Erase and register", role: .destructive) { model.startRegistration(confirmed: true) }
+                    Button("Keep my face") { model.cancelErase() }
+                        .keyboardShortcut(.cancelAction)
+                } else {
+                    Button(model.registered ? "Register again" : "Register face") { model.startRegistration() }
+                        .keyboardShortcut(.defaultAction)
+                    Button("Test unlock") { model.startVerify() }
+                        .disabled(!model.registered)
+                    Button("Close", action: close)
+                        .keyboardShortcut(.cancelAction)
+                }
             }
             .disabled(model.mode != .idle)
             .controlSize(.large)
@@ -240,7 +344,9 @@ struct PanelView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.8))
                     .multilineTextAlignment(.center)
-                if model.needsPassword {
+                if model.needsApproval {
+                    Button("Turn on face unlock") { model.approve(askedByUser: true) }
+                } else if model.needsPassword {
                     HStack {
                         SecureField("Mac login password", text: $model.password)
                             .textFieldStyle(.roundedBorder)
@@ -249,11 +355,17 @@ struct PanelView: View {
                         Button("Save") { model.savePassword() }
                             .disabled(model.password.isEmpty)
                     }
-                    Text("Checked against your account, then stored encrypted on this Mac only.")
+                    Text("Checked against your account, then stored encrypted with your face on this Mac only.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.45))
                 } else if model.passwordSaved {
-                    Button("Turn off lock screen unlock") { model.removePassword() }
+                    Button("Add this lighting") { model.startAddingLook() }
+                        .disabled(model.mode != .idle || model.confirmingErase)
+                    Text("Slow to unlock somewhere, like a dark room? Add it while you're there.")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button("Turn off and delete saved face") { model.removePassword() }
                         .buttonStyle(.link)
                         .font(.caption)
                 }
@@ -308,8 +420,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         watcher.onLock = { [weak self] in if self?.panel.isVisible == true { self?.hide() } }
+        watcher.onUnlock = { [weak self] in self?.model.approve() }
+        FaceStore.shared.migrate()
         watcher.start()
-        if model.setupNeeded { show() }   // otherwise stay quietly in the menu bar
+        model.refreshLockStatus()
+        if model.needsApproval { model.approve() }
+        else if model.setupNeeded { show() }   // otherwise stay quietly in the menu bar
     }
 
     @objc private func toggle() { panel.isVisible ? hide() : show() }

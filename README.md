@@ -21,7 +21,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 - **Unlocks the real macOS lock screen.** Lock with Control-Command-Q, or close the lid. Then press any key or open the lid, look at the screen, and you're in, in about two seconds.
 - **Face first, then Touch ID, then password.** FaceLock only adds a step on top. If your face isn't recognised, nothing changes and the usual login works as it always has.
 - **Quiet and fast.** A clear match unlocks after 3 camera frames, and the password is checked while the camera is still looking. Nothing is drawn on the lock screen (macOS 27 draws it above every app window), so the feedback is the camera light, a soft trackpad tap and the unlock itself.
-- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face, because no app window shows above the lock screen.
+- **Works in dim light.** In a dark room FaceLock keeps looking for up to 10 seconds (or 40 reads of your face) while the camera adjusts, then unlocks on a match. In pitch dark the camera can't see you, so use Touch ID. The screen can't light your face, because no app window shows above the lock screen.
 - **Registers your face from a notch panel.** It gives a live camera preview and a ring that fills as you look straight ahead, then turn left, right, up and down.
 
 ## Screenshots
@@ -47,7 +47,7 @@ Wake your Mac, look at it, and it unlocks. Touch ID and your password keep worki
 ```
 key press / lid open ──► camera (built-in only) ──► Vision: face, pose, landmarks ──► SFace identity
                                                           │
-                                    median of 6 reads ≥ 0.60 ──► unlock (any light; dim light takes longer)
+                                    at least 4 of 6 reads ≥ 0.60 ──► unlock (any light; stops after 40 reads)
 unlock = verify the saved password with OpenDirectory, then type it into Apple's own lock screen
 ```
 
@@ -56,8 +56,8 @@ unlock = verify the saved password with OpenDirectory, then type it into Apple's
 | Scoring, registration and unlock decisions (pure, tested) | [`Logic.swift`](Sources/facelock/Logic.swift) |
 | Camera, Vision landmarks, face alignment and SFace | [`FaceCapture.swift`](Sources/facelock/FaceCapture.swift) |
 | Face-recognition model (Core ML) and its converter | [`Model/`](Model) |
-| Lock-screen watcher, notch indicator, password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
-| Secure Enclave encryption for face data and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
+| Lock-screen watcher and password typing | [`Agent.swift`](Sources/facelock/Agent.swift) |
+| Secure Enclave encryption and the saved face and password | [`Vault.swift`](Sources/facelock/Vault.swift) |
 | Menu-bar app and registration panel (SwiftUI) | [`App.swift`](Sources/facelock/App.swift) |
 | Commands and self-test | [`main.swift`](Sources/facelock/main.swift) |
 
@@ -79,9 +79,12 @@ cd FaceID-for-MacBook-macOS
 
 Then, in the panel that drops from the notch:
 
-1. **Register your face.** Look straight ahead, then follow the ring as it asks you to turn your head.
-2. **Save your Mac password.** It's checked against your account, then encrypted with a Secure Enclave key.
-3. **Allow Accessibility** when macOS asks, so FaceLock can type into the lock screen. Then quit and reopen FaceLock, because macOS only applies the permission after a restart.
+1. **Register your face.** Approve with Touch ID or your password, look straight ahead, then follow the ring as it asks you to turn your head.
+2. **Save your Mac password.** It's checked against your account, then encrypted together with your face under a Secure Enclave key.
+3. **Add your usual lighting.** In a dark room, or anywhere unlocking is slow, open the panel and choose **Add this lighting**. One registration in good light scores poorly in the dark: the owner went from about 0.60 to 0.82–0.89 with the dark room added, measured in one sitting, so expect a little less day to day. Turn off Edge Light first: macOS doesn't show it on the lock screen. (**Register again** is different: it erases your face and every lighting, and asks before it does.)
+4. **Allow Accessibility** when macOS asks, so FaceLock can type into the lock screen. Then quit and reopen FaceLock, because macOS only applies the permission after a restart.
+
+Each time FaceLock starts, usually once per login, it asks for Touch ID or your password before it turns face unlock on. If you cancel, open the panel and choose **Turn on face unlock**.
 
 **Signing:** `make-app.sh` signs with a certificate named `FaceLock Local Signing` if your keychain has one. That keeps the Camera and Accessibility permissions across rebuilds. Without it the app is signed ad hoc, and macOS asks for the permissions again after every build.
 
@@ -110,7 +113,11 @@ Be honest with yourself about what this is. **It is not as secure as Face ID.** 
 
 What protects you:
 
-- Face data and the saved password never leave the Mac. They're encrypted with AES-GCM under a key created in the Secure Enclave.
+- Face data and the saved password never leave the Mac. They're encrypted with AES-GCM under a key created in the Secure Enclave, which only works after Touch ID or your password.
+- Registering a face also needs Touch ID or your password, so someone at your unlocked Mac can't add theirs.
+- The face and password are sealed in one file. A swapped-in face can't unlock anything without your password.
+- The app runs with macOS's hardened runtime, which stops other programs injecting code into it or reading its memory.
+- A match needs more than half of the recent reads, and a scan stops after 40 reads, so a stranger gets fewer chances.
 - Only the built-in camera is used, so a virtual or USB camera can't feed it a video.
 - FaceLock stops after 5 failed face attempts, after 2 failed typing attempts, and if you haven't unlocked with Touch ID or your password in 48 hours. It starts again after the next normal unlock.
 - The password is checked with OpenDirectory before it's typed, and FaceLock re-checks that the screen is still locked before every key press.
@@ -118,10 +125,12 @@ What protects you:
 
 Known limits:
 
-- Any program running under your user account could ask the Secure Enclave key to decrypt the saved password, the same exposure as a login-keychain item.
+- While FaceLock is running, your password stays in its memory so it can type it at the lock screen. Other apps can't read it, but an administrator (root) who has turned off macOS's protections could.
 - There is no liveness check, so a good photo or video of you can unlock the Mac. A colour-flash check was built and dropped: it needs the screen to light your face, and macOS 27 draws the lock screen above every app window, even at the highest window level.
 - In dim light FaceLock also reads lower-quality frames (Vision quality 0.1 and up instead of 0.2). The 0.60 cut-off still applies to the median of 6 reads.
-- The match cut-off (0.60) was set from the owner's own scores (0.94 at the lock screen) and hasn't yet been tested against other people's faces on this camera.
+- The match cut-off (0.60) was set from the owner's own scores: 0.94 right after registering, then 0.60 to 0.84 over the following days. It hasn't been tested against other people's faces on this camera, so the false-match rate is unknown.
+- People who look like you are more likely to match, especially twins, siblings and children. Apple gives the same warning for Face ID.
+- OpenCV hasn't published what SFace was trained on ([issue 323](https://github.com/opencv/opencv_zoo/issues/323)), so how well it works for different groups of people isn't known.
 
 Use it where that trade-off is fine for you, not on a Mac that guards something critical.
 

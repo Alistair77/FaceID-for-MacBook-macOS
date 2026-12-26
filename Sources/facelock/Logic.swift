@@ -18,9 +18,11 @@ let turnThreshold = 0.25      // radians from your straight-ahead pose (~14°)
 let tiltThreshold = 0.15      // up/down range is smaller than left/right
 let holdFrames = 4            // a pose must hold this many frames, so one noisy reading can't count
 // SFace cosine similarity. OpenCV's LFW cut-off is 0.363; stricter here because a false accept unlocks the Mac.
-// Measured on the owner: 0.94 at the lock screen, single frames 0.73–0.99.
+// Measured on the owner at the lock screen: 0.94 right after registering, 0.60–0.84 over the following days.
 // shortcut: not yet measured against other people's faces on this camera; calibrate when spoof testing starts.
 let matchThreshold: Float = 0.60
+let sameFaceThreshold: Float = 0.363   // OpenCV's cut-off: only stops adding someone else's face or bad reads by mistake
+let lookReads = 20                     // face reads averaged when adding a lighting
 let embeddingModel = "sface-2021dec"   // stored with each registration, so one made by another model is rejected
 
 /// Where SFace expects the eyes, nose tip and mouth corners in its 112×112 input (ArcFace template, y measured up
@@ -59,8 +61,9 @@ func meanTemplate(_ vectors: [[Float]]) -> [Float] {
     return normalized(sum)
 }
 
+/// The lower middle value for an even count, so a passing median always means more than half passed (4 of 6, 3 of 4).
 func median<T: Comparable>(_ xs: [T]) -> T? {
-    xs.isEmpty ? nil : xs.sorted()[xs.count / 2]
+    xs.isEmpty ? nil : xs.sorted()[(xs.count - 1) / 2]
 }
 
 /// Median similarity across probe frames, so one lucky frame can't carry a match.
@@ -102,6 +105,18 @@ struct Enrollment: Codable {
     var template: [Float]
     var calibration: Calibration
     var model: String? = embeddingModel   // nil in registrations made before SFace
+    var looks: [[Float]]?                 // one average per lighting, once there's more than one
+
+    /// Adds your face in another light. Each light counts equally, however many frames it had.
+    /// Measured in a dark room (26 Dec 2026): the owner scored about 0.60 with one lit registration, 0.82–0.89 with that room added.
+    func adding(_ embeddings: [[Float]]) throws -> Enrollment {
+        let look = meanTemplate(embeddings.map(normalized))
+        guard cosine(look, template) >= sameFaceThreshold else { throw FaceLockError.differentFace }
+        var new = self
+        new.looks = (looks ?? [template]) + [look]
+        new.template = meanTemplate(new.looks!)
+        return new
+    }
 }
 
 /// Guided setup: look straight, then turn left, right, up, down.
@@ -179,6 +194,8 @@ let probeCount = 6          // embeddings needed for a normal match (~0.3 s at 2
 // A clear match unlocks after fewer reads. Owner's lit attempts scored 0.76–0.94, so most unlock after 3 reads.
 let quickProbeCount = 3
 let quickMatchThreshold: Float = 0.75
+// Every extra read is another chance for someone else's face. 23 of the owner's 25 logged unlocks needed 40 or fewer.
+let maxReads = 40
 let scanSeconds = 10.0      // in the dark the camera takes ~2–3 s to open up its exposure, so allow more than in light
 // shortcut: in the dark, frames reach Vision quality 0.12–0.14 at best (measured 21 Dec 2026), below `minQuality`.
 // Matching uses them anyway; the 0.60 cut-off still has to pass on the median of 6. Re-check when impostor testing starts.
@@ -210,7 +227,7 @@ struct UnlockDecider {
         probes = Array((probes + [e]).suffix(probeCount))
         guard probes.count >= quickProbeCount, let score = matchScore(probes: probes, template: template) else { return .none }
         if score >= quickMatchThreshold || (probes.count == probeCount && score >= matchThreshold) { return .unlock(score: score) }
-        return .none
+        return reads >= maxReads ? .fail("no match in \(maxReads) reads") : .none
     }
 
     var summary: String {

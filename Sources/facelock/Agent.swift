@@ -4,20 +4,7 @@ import CoreGraphics
 import OpenDirectory
 import SwiftUI
 
-// MARK: - Stored login password
-
-let passwordURL = storeURL.deletingLastPathComponent().appendingPathComponent("password.sealed")
-
-// shortcut: sealed by the Secure Enclave but with no user-presence check, so any process running as you could unseal it
-// (the same exposure as an item in your login keychain). Revisit with a privileged helper before sharing FaceLock.
-func storePassword(_ password: String) throws { try writeSealed(Data(password.utf8), to: passwordURL) }
-
-func loadPassword() -> String? {
-    guard let sealed = try? Data(contentsOf: passwordURL), let plain = try? Vault.open(sealed) else { return nil }
-    return String(data: plain, encoding: .utf8)
-}
-
-func deletePassword() { try? FileManager.default.removeItem(at: passwordURL) }
+// MARK: - Login password
 
 /// Checks against your Mac account, so a wrong or outdated password is never typed into the lock screen.
 func passwordIsCorrect(_ password: String) -> Bool {
@@ -86,6 +73,7 @@ func screenIsLocked() -> Bool {
 /// Unlocks Apple's own lock screen with your face; Touch ID and password keep working underneath.
 final class LockWatcher {
     var onLock: (() -> Void)?
+    var onUnlock: (() -> Void)?
 
     private let capture = FaceCapture()
     private var locked = false
@@ -101,7 +89,7 @@ final class LockWatcher {
     private var lastTyped = Date.distantPast
     private var scanStarted = Date.distantPast
     private var scanID = 0
-    private var password: String?          // decrypted and checked while the camera looks, so a match types at once
+    private var password: String?          // checked while the camera looks, so a match types at once
     private var passwordChecked = false
     private var waitingMatch: (score: Float, summary: String)?   // a match that beat the password check
 
@@ -127,8 +115,10 @@ final class LockWatcher {
 
     /// Why face unlock is off right now (Touch ID-style rules); nil means allowed.
     func blocker() -> String? {
-        if (try? loadEnrollment()) == nil { return "no face registered" }
-        if loadPassword() == nil { return "no password saved" }
+        let store = FaceStore.shared
+        if store.needsApproval { return "waiting for your Touch ID or password (FaceLock asks once each time it starts)" }
+        if store.enrollment == nil { return "no face registered" }
+        if store.password == nil { return "no password saved" }
         if !CGPreflightPostEventAccess() { return "Accessibility not allowed for FaceLock" }
         if faceFailures >= 5 { return "5 failed face attempts, unlock once with Touch ID or password" }
         if typeFailures >= 2 { return "typed password didn't unlock, unlock once with Touch ID or password" }
@@ -155,6 +145,7 @@ final class LockWatcher {
             let byFace = Date().timeIntervalSince(lastTyped) < 6
             if !byFace { lastManualUnlock = Date(); faceFailures = 0; typeFailures = 0 }
             logEvent(byFace ? "unlocked by face" : "unlocked by Touch ID / password")
+            onUnlock?()
         }
     }
 
@@ -182,7 +173,7 @@ final class LockWatcher {
     private func begin(_ trigger: String, seconds: Double = scanSeconds) {
         guard locked, !running else { return }
         if let reason = blocker() { logEvent("face unlock off: \(reason)"); return }
-        guard let enrollment = try? loadEnrollment() else { return }
+        guard let enrollment = FaceStore.shared.enrollment, let saved = FaceStore.shared.password else { return }
         logEvent("scanning (\(trigger))")
         decider = UnlockDecider(template: enrollment.template)
         scanStarted = Date()
@@ -194,8 +185,7 @@ final class LockWatcher {
         forgetPassword()
         let id = scanID
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let saved = loadPassword()
-            let ok = saved.map(passwordIsCorrect) ?? false
+            let ok = passwordIsCorrect(saved)
             DispatchQueue.main.async { [self] in
                 guard id == scanID else { return }   // a newer scan or an unlock happened meanwhile
                 password = ok ? saved : nil
@@ -245,7 +235,7 @@ final class LockWatcher {
         }
     }
 
-    /// Drops the decrypted password and cancels any check still running.
+    /// Drops this scan's checked password and cancels any check still running.
     private func forgetPassword() {
         scanID += 1
         password = nil

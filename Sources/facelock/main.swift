@@ -5,7 +5,7 @@ import LocalAuthentication
 import ServiceManagement
 
 enum FaceLockError: Error, CustomStringConvertible {
-    case cameraDenied, noBuiltInCamera, cameraSetup, noSecureEnclave, notEnrolled, corruptTemplate
+    case cameraDenied, noBuiltInCamera, cameraSetup, noSecureEnclave, notEnrolled, corruptTemplate, differentFace
     var description: String {
         switch self {
         case .cameraDenied: "Camera access denied. Allow it in System Settings → Privacy & Security → Camera for the app you ran this from."
@@ -13,40 +13,19 @@ enum FaceLockError: Error, CustomStringConvertible {
         case .cameraSetup: "Could not set up the camera session."
         case .noSecureEnclave: "This Mac has no Secure Enclave."
         case .notEnrolled: "No face registered yet. Run: facelock app"
+        case .differentFace: "That doesn't look like the registered face. Nothing was changed."
         case .corruptTemplate: "The stored face data is from an older version or was tampered with. Register again: facelock app"
         }
     }
 }
 
-let storeURL = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/facelock/template.sealed")
-
-/// Seals with the Secure Enclave and writes owner-only (0600) in a 0700 folder.
-func writeSealed(_ data: Data, to url: URL) throws {
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
-    try Vault.seal(data).write(to: url, options: .atomic)
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-}
-
-func saveEnrollment(_ enrollment: Enrollment) throws {
-    try writeSealed(JSONEncoder().encode(enrollment), to: storeURL)
-}
-
-func loadEnrollment() throws -> Enrollment {
-    guard let sealed = try? Data(contentsOf: storeURL) else { throw FaceLockError.notEnrolled }
-    guard let plain = try? Vault.open(sealed), let enrollment = try? JSONDecoder().decode(Enrollment.self, from: plain),
-          enrollment.model == embeddingModel
-    else { throw FaceLockError.corruptTemplate }
-    return enrollment
-}
-
 /// Same fallback macOS uses today: Touch ID if available, otherwise (or after it fails) your login password.
-func touchIDOrPassword(reason: String, completion: @escaping (Bool) -> Void) {
+/// On success the context can also open the vault. Completes on the main thread.
+func touchIDOrPassword(reason: String, completion: @escaping (LAContext?, Error?) -> Void) {
     let context = LAContext()
-    var error: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { completion(false); return }
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in completion(success) }
+    context.evaluateAccessControl(Vault.access, operation: .useKeyKeyExchange, localizedReason: reason) { success, error in
+        DispatchQueue.main.async { completion(success ? context : nil, error) }
+    }
 }
 
 var failures = 0
@@ -86,7 +65,14 @@ func selftest() -> Bool {
     var dark = UnlockDecider(template: [1, 0])
     check(run(&dark, seen(12, luma: 20)) == .unlock(score: 1), "in the dark: your face unlocks the same way, no glow")
     var stranger = UnlockDecider(template: [1, 0])
-    check(run(&stranger, seen(60, embedding: [0, 1])) == .none, "someone else's face never unlocks")
+    check(run(&stranger, seen(maxReads - 1, embedding: [0, 1])) == .none
+          && stranger.feed(seen(1, embedding: [0, 1])[0]) == .fail("no match in \(maxReads) reads"),
+          "someone else's face never unlocks, and the scan stops after \(maxReads) reads")
+    var half = UnlockDecider(template: [1, 0])
+    check(run(&half, seen(3, embedding: [0, 1]) + seen(3)) == .none && half.feed(seen(1)[0]) != .none,
+          "3 matching reads of 6 are not enough, 4 are")
+    var quickHalf = UnlockDecider(template: [1, 0])
+    check(run(&quickHalf, seen(2, embedding: [0, 1]) + seen(2)) == .none, "2 clear reads of 4 are not enough")
     var unread = UnlockDecider(template: [1, 0])
     check(run(&unread, seen(60, embedding: nil)) == .none && unread.summary.contains("face reads 0"),
           "a face too dark to read never unlocks, and the log says so")
@@ -118,19 +104,41 @@ func selftest() -> Bool {
     for s in frames(15) + frames(5, yaw: -0.4) + frames(5, yaw: 0.4) + frames(5, pitch: 0.3) + frames(5, pitch: -0.3) { reg.feed(s) }
     check(reg.result?.calibration == Calibration(leftYawSign: -1, upPitchSign: 1), "registration learns your left and up")
     check(reg.result.map { abs(cosine($0.template, [1, 0]) - 1) < 1e-6 } == true, "registration builds the template")
+    let lit = Enrollment(template: [1, 0], calibration: Calibration())
+    let twoLights = try? lit.adding([[Float]](repeating: [3, 4], count: 9))   // scores 0.6 against `lit`
+    let threeLights = try? twoLights?.adding([[1, 0]])
+    check(twoLights.map { cosine($0.template, [3, 4]) > 0.89 && cosine($0.template, [1, 0]) > 0.89 } == true,
+          "adding a lighting matches in both lights")
+    check(threeLights?.looks?.count == 3 && threeLights.map { abs(cosine($0.template, [2.6, 0.8]) - 1) < 1e-6 } == true,
+          "every lighting counts equally")
+    check((try? lit.adding([[0, 1]])) == nil, "someone else's face can't be added as a lighting")
+    let saved = Data(#"{"template":[1,0],"calibration":{"leftYawSign":1,"upPitchSign":1},"model":"sface-2021dec"}"#.utf8)
+    check((try? JSONDecoder().decode(Enrollment.self, from: saved))?.template == [1, 0], "registrations saved before this still open")
     var stuck = EnrollmentProgress()
     for s in frames(15) + frames(20, yaw: 0.05) { stuck.feed(s) }
     check(stuck.result == nil && stuck.activeDirection == .left, "registration waits until you actually turn")
 
     do {
         let secret = Data("template".utf8)
-        let sealed = try Vault.seal(secret)
-        check(try Vault.open(sealed) == secret, "Secure Enclave vault round-trips")
+        let sealed = try Vault.seal(secret, access: nil)
+        check(try Vault.open(sealed, with: LAContext()) == secret, "Secure Enclave vault round-trips")
         var json = try JSONSerialization.jsonObject(with: sealed) as! [String: String]
         var ct = Data(base64Encoded: json["ciphertext"]!)!
         ct[ct.count - 1] ^= 0xFF
         json["ciphertext"] = ct.base64EncodedString()
-        check((try? Vault.open(JSONSerialization.data(withJSONObject: json))) == nil, "tampered template is rejected")
+        check((try? Vault.open(JSONSerialization.data(withJSONObject: json), with: LAContext())) == nil, "tampered template is rejected")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("facelock-selftest-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = FaceStore(folder: folder)
+        try store.setFace(Enrollment(template: [1, 0], calibration: Calibration()))
+        check(!FaceStore(folder: folder).needsApproval, "a face alone is never saved without the password")
+        try store.setPassword("test only")
+        let restarted = FaceStore(folder: folder)
+        check(restarted.needsApproval && (try? restarted.open(with: LAContext())) == nil && restarted.password == nil,
+              "the saved file refuses to open without Touch ID or password")
+        try store.turnOff()
+        check(!FaceStore(folder: folder).needsApproval, "turning off deletes the saved file")
     } catch {
         check(false, "Secure Enclave vault: \(error)")
     }
